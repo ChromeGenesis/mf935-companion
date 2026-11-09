@@ -60,6 +60,18 @@ flutter run -d windows   # or -d linux
 flutter test             # 131 tests, must stay green
 ```
 
+## Install (Linux)
+
+```sh
+tool/install_linux.sh              # release build + install + launchers
+tool/install_linux.sh --no-build   # reinstall current build (icons/launchers)
+tool/install_linux.sh --uninstall  # remove bundle, icons and launchers
+```
+
+Installs to `~/.local/share/mf935-companion/`, adds the app-grid entry
+and a Desktop launcher, and registers the icon at every size — the same
+steps, repeatable on any PC.
+
 Join the MF935 WiFi first; default gateway `192.168.0.1`, default password
 `admin`. One login session per device — close the stock web UI tab so it does
 not steal the session.
