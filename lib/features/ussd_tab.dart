@@ -30,8 +30,14 @@ import '../core/zte_client.dart';
 ///    the card (horizontal scroll, never wraps, never reflows the card);
 ///  - the keypad uses fixed-height rows, so the action row sits right
 ///    under `* 0 #` instead of drifting toward the card's bottom edge.
-class UssdTab extends StatefulWidget {
-  final ZteClient client;
+/// Display form of a reply for the keypad echo: PIN answers render as
+/// bullets — prefilled or typed — so the digits never sit on screen (or in
+/// a screenshot) in the clear. The controller keeps the real text for send.
+/// Length-preserving so the user can still see *how much* is entered.
+String replyEcho(String text, bool pinExpected) =>
+    pinExpected ? '•' * text.length : text;
+
+class UssdTab extends StatefulWidget {  final ZteClient client;
   final bool connected;
   final void Function(String) log;
   final void Function(String goformId, String reason)? onUnsupported;
@@ -1012,6 +1018,9 @@ class _UssdTabState extends State<UssdTab> {
               controller: _replyCtrl,
               autofocus: true,
               keyboardType: TextInputType.phone,
+              // A PIN prompt masks what lands in the field — prefilled or
+              // typed — so the digits never sit on screen in the clear.
+              obscureText: _pinExpected,
               style: TextStyle(color: c.textPrimary, fontSize: 14),
               decoration: InputDecoration(
                 filled: false,
@@ -1046,7 +1055,7 @@ class _UssdTabState extends State<UssdTab> {
             child: Text(
               _replyCtrl.text.isEmpty
                   ? 'Answer with the keypad — digits, * and #'
-                  : 'Reply: ${_replyCtrl.text}',
+                  : 'Reply: ${replyEcho(_replyCtrl.text, _pinExpected)}',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(

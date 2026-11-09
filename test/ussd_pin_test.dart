@@ -3,6 +3,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:zte_mf935_app/core/ussd_steps.dart';
 import 'package:zte_mf935_app/features/ussd_saved.dart';
+import 'package:zte_mf935_app/features/ussd_tab.dart';
 
 UssdHistoryEntry _entry({String request = '*939#', String reply = 'ok'}) =>
     UssdHistoryEntry(
@@ -131,6 +132,18 @@ void main() {
       expect(await loadSavedPin(), isNull);
       SharedPreferences.setMockInitialValues({'ussd_pins_v1': '{not json'});
       expect(await loadSavedPins(), isEmpty);
+    });
+  });
+
+  group('PIN display masking', () {
+    test('prompt answers render masked, length-preserving', () {
+      expect(replyEcho('1234', true), '••••');
+      expect(replyEcho('', true), isEmpty);
+    });
+
+    test('non-PIN replies render in the clear', () {
+      expect(replyEcho('9', false), '9');
+      expect(replyEcho('1234', false), '1234');
     });
   });
 }

@@ -28,6 +28,12 @@ class InternetCheckCard extends StatefulWidget {
   /// the very network the probe measures.
   final bool balanceBusy;
 
+  /// Quiet period after a balance op releases the radio before the queued
+  /// probe fires. The USSD's data blockage lingers past its reply; 3s keeps
+  /// the probe from grading the aftermath. Injectable so tests need not
+  /// wait out the real delay.
+  final Duration settleDelay;
+
   final void Function(String) log;
 
   const InternetCheckCard({
@@ -37,6 +43,7 @@ class InternetCheckCard extends StatefulWidget {
     required this.log,
     this.onResult,
     this.balanceBusy = false,
+    this.settleDelay = const Duration(seconds: 3),
   });
 
   @override
@@ -49,6 +56,11 @@ class _InternetCheckCardState extends State<InternetCheckCard> {
 
   /// Probe deferred until the balance op releases the radio.
   bool _pendingRun = false;
+
+  /// True while the post-balance settle timer runs. Kept separate from
+  /// [_busy] so the header can say "settling…" instead of spinning as if
+  /// the probe itself were in flight.
+  bool _settling = false;
 
   @override
   void initState() {
@@ -69,18 +81,34 @@ class _InternetCheckCardState extends State<InternetCheckCard> {
         _run();
       }
     }
-    // Balance op finished while a probe waited: fire it now.
+    // Balance op finished while a probe waited: let the radio settle first.
+    // A balance dial blocks the data connection, and the blockage lingers
+    // past the reply — probing the instant it clears blames the data path
+    // for the USSD's own aftermath.
     if (_pendingRun &&
         old.balanceBusy &&
         !widget.balanceBusy &&
         widget.connected) {
       _pendingRun = false;
-      _run();
+      _runSettled();
     }
   }
 
+  /// Fires the probe after [InternetCheckCard.settleDelay] so a just-released
+  /// radio stabilises before it is measured. Shows "settling…" meanwhile;
+  /// a re-armed balance op re-queues instead of racing.
+  Future<void> _runSettled() async {
+    if (_busy || _settling || !widget.connected) return;
+    setState(() => _settling = true);
+    widget.log('data path: balance done — letting the radio settle…');
+    await Future<void>.delayed(widget.settleDelay);
+    if (!mounted) return;
+    setState(() => _settling = false);
+    await _run();
+  }
+
   Future<void> _run() async {
-    if (_busy || !widget.connected) return;
+    if (_busy || _settling || !widget.connected) return;
     if (widget.balanceBusy) {
       // The balance dial owns the radio right now: queue behind it
       // instead of racing it. The balance flip fires the probe.
@@ -124,23 +152,27 @@ class _InternetCheckCardState extends State<InternetCheckCard> {
             children: [
               const SectionLabel('Data path'),
               const Spacer(),
-              if (_busy)
-                SizedBox(
-                  width: 13,
-                  height: 13,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    valueColor: AlwaysStoppedAnimation<Color>(c.accentText),
+              if (_busy || _settling)
+                Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: SizedBox(
+                    width: 13,
+                    height: 13,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      valueColor: AlwaysStoppedAnimation<Color>(c.accentText),
+                    ),
                   ),
-                )
-              else
-                InkWell(
-                  key: const Key('data-path-test'),
-                  onTap: widget.connected ? _run : null,
-                  child: Text(
-                    widget.connected
-                        ? (_pendingRun ? 'waiting' : 'test')
-                        : 'offline',
+                ),
+              InkWell(
+                key: const Key('data-path-test'),
+                onTap: widget.connected && !_busy && !_settling ? _run : null,
+                child: Text(
+                  widget.connected
+                      ? (_settling
+                          ? 'settling…'
+                          : (_pendingRun ? 'waiting' : 'test'))
+                      : 'offline',
                     style: TextStyle(
                       color: widget.connected ? c.textMuted : c.textMuted
                           .withAlpha(90),

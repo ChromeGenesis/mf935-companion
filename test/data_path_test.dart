@@ -73,11 +73,22 @@ void main() {
       await tester.pump();
       expect(probe.runs, 0);
 
-      // Balance clears → the queued tap fires exactly once.
+      // Balance clears → settle elapses → the queued tap fires exactly once.
       await _pumpCard(tester, probe, balanceBusy: false);
+      await tester.pumpAndSettle();
+      expect(probe.runs, 1);
+    });
+
+    testWidgets('queued probe waits out the settle window', (tester) async {
+      final probe = _FakeProbe();
+      await _pumpCard(tester, probe, balanceBusy: true);
       await tester.pump();
-      await tester.pump();
-      await tester.pump();
+      await _pumpCard(tester, probe, balanceBusy: false);
+      // Settle is 3s: 2s in, the radio is still stabilising — no probe yet.
+      await tester.pump(const Duration(seconds: 2));
+      expect(probe.runs, 0);
+      expect(find.text('settling…'), findsOneWidget);
+      await tester.pumpAndSettle();
       expect(probe.runs, 1);
     });
   });
