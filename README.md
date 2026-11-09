@@ -24,14 +24,25 @@ without the browser.
   remembered codes, `*…#` normalization, interactive menu replies with
   inline Send, multi-step shortcuts (`*312# → 3 → 1` in one confirmed tap),
   bounded session history, and a raw-reply view for when the reply
-  sanitizer's guess looks wrong
+  sanitizer's guess looks wrong. PIN prompts are detected from the word
+  "PIN" itself, and saved PINs map to the USSD code they belong to: dial
+  that code, the PIN fills the reply field, you press send. The runner
+  refuses to type a scripted menu option into a PIN prompt
 - **Info** — IMEI/IMSI/firmware/WAN, traffic stats + counter reset
 - **Data path** — router / DNS / HTTPS probes that separate "the MiFi is
   down" from "the MiFi is fine but the internet behind it is dead"
 - **Network Scout** — sample the radio from wherever the MiFi sits, mark
   named spots, and get a ranked verdict with min/max/avg, a reason and a
   confidence label
-- **Device** — connected clients, power-save, reboot/shutdown (confirmed)
+- **Device** — connected clients with modem-saved names (rename from the
+  app — the stock web UI sees the same aliases; EDIT_HOSTNAME), power
+  management with immediate apply + verified read-backs, reboot/shutdown
+  (confirmed)
+- **WiFi access** — change the hotspot's name and password from Settings
+  (SET_WIFI_SSID1_SETTINGS, stock wire shape, Base64 passphrase); Wi-Fi
+  coverage uses the firmware's real mode strings (`short_mode` /
+  `standard_mode` / `long_mode`) — the old numeric values were silently
+  ignored
 - **Resilience** — session watchdog that re-logs-in after a reboot, a
   persisted activity log, and a filterable connection timeline that feeds
   incident reports
@@ -46,7 +57,7 @@ without the browser.
 ```sh
 flutter pub get
 flutter run -d windows   # or -d linux
-flutter test             # 84 tests, must stay green
+flutter test             # 131 tests, must stay green
 ```
 
 Join the MF935 WiFi first; default gateway `192.168.0.1`, default password

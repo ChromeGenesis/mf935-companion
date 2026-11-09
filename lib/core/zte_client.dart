@@ -791,17 +791,20 @@ class ZteClient {
     return _okResult(res.data) ?? res.statusCode == 200;
   }
 
-  /// Wi-Fi coverage mode (stock ZTE app: Short range / Standard /
-  /// Wall pass-through). 'wifi_coverage' is exposed by getDeviceInfo;
-  /// this reads it alone for the settings card.
+  /// Wi-Fi coverage mode — the radio-range preset the ZTE app renders as
+  /// Short range / Standard / Pass-through wall. The firmware stores
+  /// STRING modes ('short_mode' / 'standard_mode' / 'long_mode', probed
+  /// live); pass a value from [zu.wifiCoverageModes], never 0/1/2 (those
+  /// are silently ignored).
+  ///
+  /// Applying a change briefly restarts the WLAN: for a few seconds the
+  /// goform endpoints can time out and clients re-associate. Callers
+  /// should re-read after a short delay and expect one hiccup.
   Future<String> getWifiCoverage() async {
     final m = await getStatus(cmds: const ['wifi_coverage']);
     return '${m['wifi_coverage'] ?? ''}';
   }
 
-  /// Write the Wi-Fi coverage mode. Wire shape mirrors the stock app's
-  /// SETTINGS_DATA switch (goformId=SET_WIFI_COVERAGE). Firmware-dependent:
-  /// a false return just means this firmware rejected it.
   Future<bool> setWifiCoverage(String mode) async {
     final res = await _dio.post(
       '/goform/goform_set_cmd_process',
@@ -837,9 +840,97 @@ class ZteClient {
     return _okResult(res.data) ?? res.statusCode == 200;
   }
 
-  /// Reboot the MiFi. Returns the raw reply (connection will drop).
-  Future<String> reboot() async {
+  /// The main WiFi hotspot's settings (SSID1 block), for viewing and
+  /// editing the network name + password. The passphrase is never read
+  /// back — the modem returns it only as an opaque write-once value.
+  Future<WlanInfo> getWlanSettings() async {
+    final m = await getStatus(
+      cmds: const [
+        'SSID1',
+        'AuthMode',
+        'HideSSID',
+        'EncrypType',
+        'MAX_Access_num',
+        'NoForwarding',
+      ],
+    );
+    return WlanInfo(
+      ssid: '${m['SSID1'] ?? ''}',
+      authMode: '${m['AuthMode'] ?? ''}',
+      hideSsid: '${m['HideSSID'] ?? ''}',
+      encrypType: '${m['EncrypType'] ?? ''}',
+      maxStations: '${m['MAX_Access_num'] ?? ''}',
+      noForwarding: '${m['NoForwarding'] ?? ''}',
+    );
+  }
+
+  /// Change the WiFi name and/or password (stock web UI's "WiFi Basic"
+  /// page: goformId=SET_WIFI_SSID1_SETTINGS, captured from this
+  /// firmware's own service.js). The passphrase is Base64-encoded —
+  /// this firmware declares PASSWORD_ENCODE=true. Wire contract:
+  ///
+  ///  - [authMode]: 'WPAPSKWPA2PSK' / 'WPA2PSK' / 'OPEN' (as read).
+  ///  - [hideSsid] is round-tripped verbatim (stock parity — the web UI
+  ///    passes its `broadcast` read value straight back).
+  ///  - cipher is '2' unless authMode is exactly 'WPA2PSK' (stock rule).
+  ///  - OPEN sends security_shared_mode=NONE and no passphrase.
+  ///
+  /// Applying restarts the hotspot: every client (this app included)
+  /// drops off and must reconnect — with the NEW name/password.
+  Future<bool> setWlanSettings({
+    required String ssid,
+    required String password,
+    String authMode = 'WPAPSKWPA2PSK',
+    String hideSsid = '0',
+    String? maxStations,
+    String noForwarding = '0',
+  }) async {
+    final isWpa = authMode == 'WPAPSKWPA2PSK' || authMode == 'WPA2PSK';
+    final cipher = authMode == 'WPA2PSK' ? '1' : '2';
+    final data = <String, String>{
+      'isTest': 'false',
+      'goformId': 'SET_WIFI_SSID1_SETTINGS',
+      'ssid': ssid,
+      'broadcastSsidEnabled': hideSsid,
+      'MAX_Access_num': maxStations?.isNotEmpty == true ? maxStations! : '4',
+      'security_mode': authMode,
+      'cipher': cipher,
+      'NoForwarding': noForwarding,
+      'security_shared_mode': isWpa ? cipher : 'NONE',
+      if (isWpa)
+        'passphrase': base64Encode(utf8.encode(password)),
+    };
+    final res = await _dio.post('/goform/goform_set_cmd_process', data: data);
+    return _okResult(res.data) ?? res.statusCode == 200;
+  }
+
+  /// Saved device aliases as mac → name (GET cmd=hostNameList, no
+  /// multi_data — verified live: `{"devices":[{"hostname":"Mum",
+  /// "mac":"AA:.."}]}`). These are the names the stock web UI shows and
+  /// edits; they persist on the modem, not in this app.
+  Future<Map<String, String>> getDeviceHostnames() async {
+    final m = await getStatus(cmds: const ['hostNameList'], multiData: false);
+    return zu.parseHostNameList(m);
+  }
+
+  /// Name an attached device on the modem (goformId=EDIT_HOSTNAME,
+  /// stock station-list page: {mac, hostname}). The alias survives
+  /// reboots and is visible from the stock web UI too.
+  Future<bool> setDeviceHostname(String mac, String hostname) async {
     final res = await _dio.post(
+      '/goform/goform_set_cmd_process',
+      data: {
+        'isTest': 'false',
+        'goformId': 'EDIT_HOSTNAME',
+        'mac': mac,
+        'hostname': hostname,
+      },
+    );
+    return _okResult(res.data) ?? res.statusCode == 200;
+  }
+
+  /// Reboot the MiFi. Returns the raw reply (connection will drop).
+  Future<String> reboot() async {    final res = await _dio.post(
       '/goform/goform_set_cmd_process',
       data: {'isTest': 'false', 'goformId': 'REBOOT_DEVICE'},
     );

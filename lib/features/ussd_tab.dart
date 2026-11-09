@@ -61,12 +61,31 @@ class _UssdTabState extends State<UssdTab> {
   bool _busy = false;
 
   /// True while the carrier is waiting on a PIN: typed PIN answers are
-  /// redacted in the history and the log, and the saved PIN (if any)
-  /// pre-fills the reply field.
+  /// redacted in the history and the saved PIN (if any) pre-fills the
+  /// reply field.
   bool _pinExpected = false;
 
-  /// User-confirmed PIN for reuse across PIN prompts. Never in history.
-  String? _savedPin;
+  /// True only when this app actually put the saved PIN into the reply
+  /// field — the "PIN filled from saved" line keys off this, never off
+  /// "the field happens to hold the saved digits" (the user typing the
+  /// same PIN by hand used to be misreported as an autofill).
+  bool _pinAutoFilled = false;
+
+  /// Saved PINs keyed by the USSD code they belong to, plus the
+  /// pre-upgrade global PIN kept as fallback. Never in history or log.
+  Map<String, String> _pins = {};
+  String? _legacyPin;
+
+  /// The code that opened the current session — the key a newly saved
+  /// or prefilled PIN maps to.
+  String? _sessionCode;
+
+  /// The PIN to prefill for the open session: its own code's PIN, then
+  /// the legacy global one, then nothing.
+  String? get _pinForSession =>
+      _sessionCode == null
+      ? null
+      : pinForCodeWithFallback(_pins, _sessionCode!, _legacyPin);
 
   /// When a menu awaits a reply the existing dialer keypad drives the
   /// answer (stock-phone parity). The phone keyboard is opt-in via the
@@ -87,7 +106,7 @@ class _UssdTabState extends State<UssdTab> {
     super.initState();
     _loadSaved();
     _loadHistory();
-    _loadPin();
+    _loadPins();
     _restoreDraft();
     // Persist the draft as it changes (also fires for keypad setState),
     // debounced: a prefs write per keystroke is pure overhead.
@@ -155,62 +174,96 @@ class _UssdTabState extends State<UssdTab> {
     setState(() => _history = list);
   }
 
-  Future<void> _loadPin() async {
-    final pin = await loadSavedPin();
+  Future<void> _loadPins() async {
+    final pins = await loadSavedPins();
+    final legacy = await loadSavedPin();
     if (!mounted) return;
-    setState(() => _savedPin = pin);
+    setState(() {
+      _pins = pins;
+      _legacyPin = legacy;
+    });
   }
 
   Future<void> _persistHistory() => saveUssdHistory(_history);
 
   /// Single choke point for history writes: PIN prompts are dropped
   /// (shown live, never stored) and typed PINs are dotted out, then the
-  /// prompt flag tracks whatever the carrier is now asking for. A saved
-  /// PIN pre-fills the reply field the moment a prompt lands.
+  /// prompt flag tracks whatever the carrier is now asking for.
+  ///
+  /// The prefill runs BEFORE the scrub short-circuit: a PIN-prompt reply
+  /// is exactly the entry that gets dropped from history, and the old
+  /// order returned early on it — so the saved PIN never reached the
+  /// reply field at all (the reported "it says PIN filled but the field
+  /// is empty" bug).
   void _push(UssdHistoryEntry entry) {
+    final armed = UssdShortcut.isPinPrompt(entry.reply);
     final scrubbed = scrubPinEntry(entry, pinExpected: _pinExpected);
-    _pinExpected = UssdShortcut.isPinPrompt(entry.reply);
-    if (scrubbed == null) return;
-    if (!mounted) return;
-    setState(() {
-      _history = pushUssdHistory(_history, scrubbed);
-      if (_pinExpected && _savedPin != null && _replyCtrl.text.isEmpty) {
-        _replyCtrl.text = _savedPin!;
-      }
-    });
-    _persistHistory();
+    _pinExpected = armed;
+    // Arm the prefill the moment a prompt lands; disarm the moment the
+    // conversation moves on. Prefill never clobbers what is typed.
+    if (mounted) {
+      setState(() {
+        if (armed) {
+          final pin = _pinForSession;
+          if (pin != null && _replyCtrl.text.isEmpty) {
+            _replyCtrl.text = pin;
+            _pinAutoFilled = true;
+          }
+        } else {
+          _pinAutoFilled = false;
+        }
+        if (scrubbed != null) {
+          _history = pushUssdHistory(_history, scrubbed);
+        }
+      });
+      if (scrubbed != null) _persistHistory();
+    }
   }
 
   /// Offer to keep a freshly typed PIN once it proves accepted (the
-  /// follow-up reply came back ok). Stored only on this device, never
-  /// in history or the log — and asked once, not nagged.
+  /// follow-up reply came back ok). Stored against the code that opened
+  /// this session, only on this device, never in history or the log —
+  /// and asked once, not nagged.
   Future<void> _offerSavePin(String pin) async {
-    if (!mounted || _savedPin == pin) return;
-    final update = _savedPin != null;
+    if (!mounted) return;
+    final code = _sessionCode;
+    if (code == null) return; // no owner code: never store a stray PIN
+    if (pinForCodeWithFallback(_pins, code, _legacyPin) == pin) return;
+    final update = _pins[code] != null || _legacyPin != null;
     final ok = await confirmAction(
       context,
       icon: Icons.key_outlined,
-      title: update ? 'Update saved PIN?' : 'Save this PIN?',
+      title: update ? 'Update PIN for $code?' : 'Save this PIN for $code?',
       message: update
-          ? 'It differs from the saved one. Replace it so PIN prompts keep prefilling correctly?'
-          : 'PIN prompts will prefill with it next time. Stored only on this device.',
+          ? 'It differs from the PIN saved for this code. Replace it so '
+              'future $code prompts prefill correctly?'
+          : 'When $code asks for a PIN again, it will be filled in for '
+              'you — you just press send. Stored only on this device.',
       confirmLabel: update ? 'Update' : 'Save',
       danger: false,
     );
     if (!mounted) return;
     if (ok) {
-      await saveSavedPin(pin);
+      await savePinForCode(code, pin);
       if (!mounted) return;
-      setState(() => _savedPin = pin);
-      widget.log('PIN saved for reuse');
+      setState(() => _pins[code] = pin);
+      widget.log('PIN saved for $code');
     }
   }
 
+  /// Drop the session code's saved PIN (or the legacy global one when
+  /// that is what was filling). The dialog says which code it applies to.
   Future<void> _forgetPin() async {
-    await clearSavedPin();
+    final code = _sessionCode;
+    await clearPinForCode(code ?? '');
+    if (_pins[code] == null) await clearSavedPin();
     if (!mounted) return;
-    setState(() => _savedPin = null);
-    widget.log('saved PIN forgotten');
+    setState(() {
+      if (code != null) _pins.remove(code);
+      _legacyPin = null;
+      _pinAutoFilled = false;
+    });
+    widget.log('saved PIN forgotten${code == null ? '' : ' for $code'}');
   }
 
   /// Auto-remember a sent code (deduped against manual entries so an
@@ -316,7 +369,9 @@ class _UssdTabState extends State<UssdTab> {
     setState(() {
       _busy = true;
       _last = null;
+      _sessionCode = code;
       _pinExpected = false; // a fresh code opens a fresh session
+      _pinAutoFilled = false;
     });
     widget.log('USSD $code → sending…');
     try {
@@ -496,6 +551,9 @@ class _UssdTabState extends State<UssdTab> {
       _busy = true;
       _last = null;
       _showRaw = false;
+      _sessionCode = saved.code;
+      _pinExpected = false; // a fresh code opens a fresh session
+      _pinAutoFilled = false;
     });
     widget.log('USSD shortcut ${saved.shortcut.flowLabel} → running…');
     try {
@@ -504,18 +562,11 @@ class _UssdTabState extends State<UssdTab> {
         saved.shortcut,
         onStep: (step) {
           // Render every intermediate menu as it lands: a scripted run
-          // that guessed wrong must be visibly wrong.
+          // that guessed wrong must be visibly wrong. History is pushed
+          // once the run completes (opening first, then steps in order)
+          // so the stored chronology matches what actually happened.
           if (!mounted) return;
           setState(() => _last = step.reply);
-          _push(
-            UssdHistoryEntry(
-              request: '↳ ${step.answer}',
-              reply: step.reply.success ? step.reply.text : step.reply.error,
-              ok: step.reply.success,
-              at: DateTime.now(),
-              rawReply: step.reply.raw,
-            ),
-          );
         },
       );
       if (!mounted) return;
@@ -534,6 +585,17 @@ class _UssdTabState extends State<UssdTab> {
           rawReply: run.opening.raw,
         ),
       );
+      for (final step in run.steps) {
+        _push(
+          UssdHistoryEntry(
+            request: '↳ ${step.answer}',
+            reply: step.reply.success ? step.reply.text : step.reply.error,
+            ok: step.reply.success,
+            at: DateTime.now(),
+            rawReply: step.reply.raw,
+          ),
+        );
+      }
       widget.log(describeUssdRun(saved.shortcut, run));
       if (run.needsManualReply) {
         widget.log('shortcut left a menu open — answer the rest by hand');
@@ -554,6 +616,7 @@ class _UssdTabState extends State<UssdTab> {
       setState(() {
         _last = null;
         _pinExpected = false;
+        _pinAutoFilled = false;
       });
     }
   }
@@ -1269,13 +1332,13 @@ class _UssdTabState extends State<UssdTab> {
             const SizedBox(height: 8),
             _replyBar(c),
           ],
-          // Saved PIN in play: one quiet line says where the digits came
-          // from and offers the exit. The digits themselves live only in
-          // the reply field, never in history or the log.
-          if (reply &&
-              _pinExpected &&
-              _savedPin != null &&
-              _replyCtrl.text == _savedPin) ...[
+          // Saved PIN in play: one quiet line. When the app actually
+          // filled the field it says so and offers the exit; when a
+          // saved PIN exists but did NOT fill (cleared, or pre-typed
+          // text blocked the prefill) it offers a one-tap fill instead.
+          // The digits themselves live only in the reply field, never
+          // in history or the log.
+          if (reply && _pinExpected && _pinAutoFilled) ...[
             const SizedBox(height: 6),
             Row(
               children: [
@@ -1283,7 +1346,9 @@ class _UssdTabState extends State<UssdTab> {
                 const SizedBox(width: 6),
                 Expanded(
                   child: Text(
-                    'PIN filled from saved',
+                    _sessionCode == null
+                        ? 'PIN filled from saved'
+                        : 'PIN for $_sessionCode filled from saved',
                     style: TextStyle(color: c.textMuted, fontSize: 11),
                   ),
                 ),
@@ -1298,6 +1363,47 @@ class _UssdTabState extends State<UssdTab> {
                     child: Text(
                       'forget',
                       style: TextStyle(color: c.textMuted, fontSize: 11),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ] else if (reply &&
+              _pinExpected &&
+              !_pinAutoFilled &&
+              _pinForSession != null &&
+              _replyCtrl.text != _pinForSession) ...[
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                Icon(Icons.key_outlined, size: 12, color: c.textMuted),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    'Saved PIN for $_sessionCode available',
+                    style: TextStyle(color: c.textMuted, fontSize: 11),
+                  ),
+                ),
+                InkWell(
+                  onTap: _busy
+                      ? null
+                      : () => setState(() {
+                          _replyCtrl.text = _pinForSession!;
+                          _pinAutoFilled = true;
+                        }),
+                  borderRadius: BorderRadius.circular(6),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 2,
+                    ),
+                    child: Text(
+                      'fill',
+                      style: TextStyle(
+                        color: c.accentText,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
                   ),
                 ),

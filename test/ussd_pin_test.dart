@@ -26,6 +26,11 @@ void main() {
         isTrue,
       );
       expect(UssdShortcut.isPinPrompt('Type PIN to confirm'), isTrue);
+      // The word alone arms the prompt — carriers phrase it without any
+      // "enter" verb (the old verb-anchored pattern missed these).
+      expect(UssdShortcut.isPinPrompt('Enter your 4-digit PIN:'), isTrue);
+      expect(UssdShortcut.isPinPrompt('PIN'), isTrue);
+      expect(UssdShortcut.isPinPrompt('Kindly input your pin'), isTrue);
       expect(
         UssdShortcut.isPinPrompt('Transaction Successful. Thank you.'),
         isFalse,
@@ -93,11 +98,30 @@ void main() {
   });
 
   group('saved PIN prefs', () {
-    test('round-trips, rejects junk, forgets', () async {
+    test('per-code round-trip, forget, legacy fallback', () async {
+      SharedPreferences.setMockInitialValues({});
+      expect(await loadSavedPins(), isEmpty);
+      expect(pinForCodeWithFallback({}, '*939#', null), isNull);
+
+      await savePinForCode('*939#', '4321');
+      await savePinForCode('*737#', '9999');
+      final pins = await loadSavedPins();
+      expect(pins['*939#'], '4321');
+      expect(pins['*737#'], '9999');
+
+      // Own code wins; other codes fall back to the legacy global PIN;
+      // forget removes exactly one code.
+      expect(pinForCodeWithFallback(pins, '*939#', '0000'), '4321');
+      expect(pinForCodeWithFallback(pins, '*312#', '0000'), '0000');
+      await clearPinForCode('*939#');
+      final after = await loadSavedPins();
+      expect(after.containsKey('*939#'), isFalse);
+      expect(after['*737#'], '9999');
+    });
+
+    test('legacy global PIN still reads and clears', () async {
       SharedPreferences.setMockInitialValues({});
       expect(await loadSavedPin(), isNull);
-      await saveSavedPin('4321');
-      expect(await loadSavedPin(), '4321');
       await clearSavedPin();
       expect(await loadSavedPin(), isNull);
     });
@@ -105,6 +129,8 @@ void main() {
     test('invalid stored values read as none', () async {
       SharedPreferences.setMockInitialValues({'ussd_saved_pin': '12'});
       expect(await loadSavedPin(), isNull);
+      SharedPreferences.setMockInitialValues({'ussd_pins_v1': '{not json'});
+      expect(await loadSavedPins(), isEmpty);
     });
   });
 }

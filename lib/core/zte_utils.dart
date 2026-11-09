@@ -590,3 +590,44 @@ double? parseDataBalanceMb(String ussdText) {
   if (mb != null) return double.parse(mb.group(1)!);
   return null;
 }
+
+// ── WLAN / device-name helpers (verified live on MF935 firmware) ────
+
+/// The Wi-Fi coverage ("radio range") modes this firmware actually
+/// stores — probed live: the modem reads back `short_mode`,
+/// `standard_mode` and `long_mode`. The old app sent 0/1/2, which the
+/// firmware silently ignored (the UI looked fancy and did nothing).
+const wifiCoverageModes = <String>['short_mode', 'standard_mode', 'long_mode'];
+
+/// Normalize a coverage value onto the real mode domain. Old numeric
+/// app values map to their intended modes; unknown strings (e.g. a
+/// future firmware value) fall back to `standard_mode` for display.
+String normalizeWifiCoverageMode(String raw) => switch (raw.trim()) {
+  'short_mode' || '0' => 'short_mode',
+  'long_mode' || '2' => 'long_mode',
+  _ => 'standard_mode',
+};
+
+/// Parse the firmware's saved device aliases (GET cmd=hostNameList —
+/// no multi_data). Live shape: `{"devices":[{"hostname":"Mum","mac":
+/// "AA:BB:..."}, …]}`; tolerates an empty string, a missing list and
+/// corruption. Returns mac → alias (upper-cased MAC, matching
+/// station_list's `mac_addr` casing).
+Map<String, String> parseHostNameList(dynamic body) {
+  List? devices;
+  if (body is Map) {
+    final raw = body['devices'] ?? body['hostNameList'];
+    if (raw is List) devices = raw;
+  } else if (body is List) {
+    devices = body;
+  }
+  if (devices == null) return {};
+  final names = <String, String>{};
+  for (final e in devices) {
+    if (e is! Map) continue;
+    final mac = '${e['mac'] ?? ''}'.trim().toUpperCase();
+    final name = '${e['hostname'] ?? ''}'.trim();
+    if (mac.isNotEmpty && name.isNotEmpty) names[mac] = name;
+  }
+  return names;
+}

@@ -104,11 +104,6 @@ List<UssdSaved> upsertUssdCode(List<UssdSaved> saved, UssdSaved result) {
 
 // ── PIN privacy (SSOT) ────────────────────────────────────────────
 
-/// A carrier menu asking for a PIN (core matcher lives on
-/// [UssdShortcut] so the shortcut runner shares it). Matched loosely on
-/// purpose — carriers phrase it a dozen ways, and missing one leaks a
-/// secret.
-
 /// True when the modem is asking for a PIN right now (core matcher).
 bool isPinPrompt(String text) => UssdShortcut.isPinPrompt(text);
 
@@ -143,11 +138,51 @@ UssdHistoryEntry? scrubPinEntry(
   return entry;
 }
 
+/// Saved PINs, keyed by the USSD code they belong to (`*939#` → the
+/// SmartCash PIN). A PIN saved during a session maps to the code that
+/// OPENED it, so dialing that code again prefills its own PIN — carrier
+/// PINs are per-service, and one global secret was always the wrong
+/// shape. Stored plainly in app-private prefs (same shelf as the saved
+/// shortcuts), never in the history, the log, or backups.
+const _pinsKey = 'ussd_pins_v1';
+
+/// Load the per-code PIN map (empty when none/corrupt).
+Future<Map<String, String>> loadSavedPins() async {
+  try {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_pinsKey);
+    if (raw == null) return {};
+    final decoded = jsonDecode(raw);
+    if (decoded is! Map) return {};
+    return decoded.map((k, v) => MapEntry('$k', '$v'));
+  } catch (_) {
+    return {};
+  }
+}
+
+Future<void> savePinForCode(String code, String pin) async {
+  try {
+    final pins = await loadSavedPins();
+    pins[code] = pin.trim();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_pinsKey, jsonEncode(pins));
+  } catch (_) {}
+}
+
+Future<void> clearPinForCode(String code) async {
+  try {
+    final pins = await loadSavedPins();
+    if (pins.remove(code) == null) return;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_pinsKey, jsonEncode(pins));
+  } catch (_) {}
+}
+
+/// The one pre-upgrade PIN (key `ussd_saved_pin`), kept as the fallback
+/// for codes that have no PIN of their own yet. Read-only: new saves go
+/// into the per-code map.
 const _savedPinKey = 'ussd_saved_pin';
 
-/// The user-confirmed PIN, reused to prefill PIN prompts. Null = none
-/// saved. Stored plainly in app-private prefs — same shelf as the
-/// saved shortcuts, never in the history or the log.
 Future<String?> loadSavedPin() async {
   try {
     final prefs = await SharedPreferences.getInstance();
@@ -158,18 +193,23 @@ Future<String?> loadSavedPin() async {
   }
 }
 
-Future<void> saveSavedPin(String pin) async {
-  try {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_savedPinKey, pin.trim());
-  } catch (_) {}
-}
-
 Future<void> clearSavedPin() async {
   try {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_savedPinKey);
   } catch (_) {}
+}
+
+/// The PIN to prefill for [code]: the code's own saved PIN first, then
+/// the pre-upgrade global one, then nothing. Pure + tested.
+String? pinForCodeWithFallback(
+  Map<String, String> pins,
+  String code,
+  String? legacyPin,
+) {
+  final own = pins[code];
+  if (own != null && own.isNotEmpty) return own;
+  return legacyPin;
 }
 
 // ── Session history (persisted) ─────────────────────────────────────

@@ -112,6 +112,41 @@ List<MapEntry<String, List<SmsMessage>>> groupSmsBySender(
   return groups.entries.toList();
 }
 
+/// The main WiFi hotspot's settings, as the firmware reports them
+/// (SSID1 block). The passphrase is deliberately absent — the modem
+/// never returns it, and this app never needs it.
+class WlanInfo {
+  final String ssid;
+  final String authMode;
+
+  /// '0' = visible, '1' = hidden. Round-tripped verbatim into writes
+  /// (stock parity: the web UI passes this value through untouched).
+  final String hideSsid;
+  final String encrypType;
+  final String maxStations;
+  final String noForwarding;
+
+  const WlanInfo({
+    required this.ssid,
+    required this.authMode,
+    required this.hideSsid,
+    required this.encrypType,
+    required this.maxStations,
+    required this.noForwarding,
+  });
+
+  /// True when the hotspot runs open (no passphrase to send).
+  bool get isOpen => authMode == 'OPEN';
+
+  /// Human label for the security mode ('OPEN' / 'WPA2' / 'WPA/WPA2').
+  String get authLabel => switch (authMode) {
+    'OPEN' => 'Open (no password)',
+    'WPA2PSK' => 'WPA2',
+    'WPAPSKWPA2PSK' => 'WPA/WPA2',
+    _ => authMode.isEmpty ? '—' : authMode,
+  };
+}
+
 /// One attached station from station_list.
 class AttachedDevice {
   final String mac;

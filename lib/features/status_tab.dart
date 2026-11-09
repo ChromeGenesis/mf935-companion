@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'status_cards.dart';
 import 'scout_card.dart';
 import 'internet_check_card.dart';
+import '../core/dialogs.dart';
 import '../core/reachability.dart';
 import '../core/theme.dart';
 import 'speed_test_card.dart';
@@ -111,9 +112,11 @@ class StatusTabState extends State<StatusTab> {
   Timer? _balanceTimer;
   final Set<String> _expiryNotified = {};
 
-  // Connected clients: read-only, fully expanded on Status. Device
-  // management controls live on the Settings tab.
+  // Connected clients: fully expanded on Status. Names come from the
+  // modem (the stock web UI's editable aliases); the pencil renames
+  // there too. Device management lives on the Settings tab.
   List<AttachedDevice> _devices = [];
+  Map<String, String> _aliases = {};
   bool _devicesBusy = false;
   DateTime? _devicesAt;
 
@@ -266,12 +269,18 @@ class StatusTabState extends State<StatusTab> {
   String _fmtDate(DateTime d) =>
       '${d.day.toString().padLeft(2, '0')}-${d.month.toString().padLeft(2, '0')}-${d.year}';
 
-  /// Attached-station list (separate endpoint, best-effort).
+  /// Attached-station list + saved aliases (separate endpoints,
+  /// best-effort).
   Future<void> _refreshDevices() async {
     if (!widget.connected || _devicesBusy) return;
     setState(() => _devicesBusy = true);
     try {
       final devs = await widget.client.getConnectedDevices();
+      try {
+        _aliases = await widget.client.getDeviceHostnames();
+      } catch (_) {
+        // Aliases are cosmetic; the plain hostnames still render.
+      }
       if (!mounted) return;
       setState(() {
         _devices = devs;
@@ -282,6 +291,34 @@ class StatusTabState extends State<StatusTab> {
     } finally {
       if (mounted) setState(() => _devicesBusy = false);
     }
+  }
+
+  /// Name a device on the modem (EDIT_HOSTNAME — the same alias the
+  /// stock web UI edits), then refresh so the new name shows. The modem
+  /// rejects empty names (verified live), so "clear" writes the device's
+  /// own DHCP hostname instead — the display reads exactly as unaliased.
+  Future<void> _renameDevice(AttachedDevice d) async {
+    final name = await showDeviceRenameDialog(
+      context,
+      mac: d.mac,
+      initial: _aliases[d.mac.toUpperCase()] ?? '',
+      hint: d.hostname,
+    );
+    if (name == null || !widget.connected) return;
+    final effective = name.isEmpty ? d.hostname : name;
+    try {
+      final ok = await widget.client.setDeviceHostname(d.mac, effective);
+      widget.log(
+        ok
+            ? (name.isEmpty
+                  ? 'name reset to "${d.hostname}" on the modem'
+                  : '${d.hostname} named "$name" on the modem')
+            : 'modem rejected the name for ${d.hostname}',
+      );
+    } catch (e) {
+      widget.log('rename failed: $e');
+    }
+    await _refreshDevices();
   }
 
   @override
@@ -369,10 +406,12 @@ class StatusTabState extends State<StatusTab> {
         // collapse toggle are gone; every client is visible at a glance.
         DevicesCard(
           devices: _devices,
+          aliases: _aliases,
           devicesAt: _devicesAt,
           busy: _devicesBusy,
           connected: widget.connected,
           onRefresh: _refreshDevices,
+          onRename: _renameDevice,
         ),
         const SizedBox(height: 10),
         SpeedTestCard(

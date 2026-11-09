@@ -7,6 +7,8 @@ library;
 /// every card still exists, nothing was removed. Also archives the
 /// verbose raw USSD balance replies that used to clutter the primary
 /// screen, and hosts the theme mode + accent color switchers.
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../core/capability.dart';
@@ -145,81 +147,181 @@ class _SettingsTabState extends State<SettingsTab> {
     }
   }
 
-  /// Apply the full power-management selection: battery saver + Wi-Fi
-  /// coverage + Wi-Fi sleep. Each write is capability-safe: a firmware
-  /// rejection is latched once via onUnsupported and logged with the
-  /// modem result + next action — never retried in a loop.
-  Future<void> _applyPowerSave() async {
+  /// One-line outcome of the last power apply, rendered inside the card.
+  String? _powerStatus;
+  bool _powerStatusError = false;
+
+  void _setPowerStatus(String line, {bool error = false}) {
+    if (!mounted) return;
+    setState(() {
+      _powerStatus = line;
+      _powerStatusError = error;
+    });
+  }
+
+  /// Battery saver applies the moment a preset is picked; the card
+  /// verifies with a read-back so the line states the firmware's truth,
+  /// not the app's hope.
+  Future<void> _onPowerSavePicked(String mode) async {
     if (!widget.connected || _powerBusy) return;
+    setState(() => _powerSave = mode);
+    _setPowerStatus('Applying battery saver…');
     setState(() => _powerBusy = true);
     try {
-      final saverOk = await widget.client.setPowerSave(_powerSave);
-      if (!saverOk) {
+      final ok = await widget.client.setPowerSave(mode);
+      if (!ok) {
         widget.onUnsupported?.call(
           'SET_AUTO_POWER_SAVE',
-          'result=error on mode "$_powerSave"',
+          'result=error on mode "$mode"',
+        );
+        _setPowerStatus(
+          'Firmware rejected battery saver "$mode" — nothing changed.',
+          error: true,
         );
         widget.log(
           formatCommandFailure(
             command: 'SET_AUTO_POWER_SAVE',
             result: 'error',
-            next:
-                'This firmware may not support power-save writes — '
-                'leaving current mode.',
+            next: 'Left at the previous mode.',
           ),
         );
       } else {
-        widget.log('battery saver set to "${batterySaverLabel(_powerSave)}"');
+        final read = await widget.client.getPowerSave();
+        _setPowerStatus(
+          'Battery saver applied — device reports '
+          '"${batterySaverLabel(read.isEmpty ? mode : read)}".',
+        );
+        widget.log('battery saver set to "${batterySaverLabel(mode)}"');
       }
-
-      if (_wifiCoverage.isNotEmpty) {
-        final covOk = await widget.client.setWifiCoverage(_wifiCoverage);
-        if (!covOk) {
-          widget.onUnsupported?.call(
-            'SET_WIFI_COVERAGE',
-            'result=error on mode "$_wifiCoverage"',
-          );
-          widget.log(
-            formatCommandFailure(
-              command: 'SET_WIFI_COVERAGE',
-              result: 'error',
-              next: 'This firmware may not support coverage writes — '
-                  'keep the current mode.',
-            ),
-          );
-        } else {
-          widget.log('Wi-Fi coverage set to "$_wifiCoverage"');
-        }
-      }
-
-      if (_wifiSleepMinutes != null) {
-        final sleepOk = await widget.client.setWifiSleep(_wifiSleepMinutes!);
-        if (!sleepOk) {
-          widget.onUnsupported?.call(
-            'SET_WIFI_SLEEP',
-            'result=error on ${_wifiSleepMinutes}m',
-          );
-          widget.log(
-            formatCommandFailure(
-              command: 'SET_WIFI_SLEEP',
-              result: 'error',
-              next: 'This firmware may not support sleep writes — '
-                  'keep the current timer.',
-            ),
-          );
-        } else {
-          widget.log('Wi-Fi sleep set to $_wifiSleepMinutes min');
-        }
-      }
-
-      // Re-read so the card always shows the firmware's truth.
-      await _loadPowerSave();
     } catch (e) {
-      widget.log('power settings failed: $e');
+      _setPowerStatus('Battery saver write failed: $e', error: true);
     } finally {
       if (mounted) setState(() => _powerBusy = false);
     }
   }
+
+  /// Wi-Fi coverage applies immediately. A change restarts the WLAN
+  /// (the goform endpoints hiccup for a few seconds — probed live), so
+  /// the verification read waits and retries before claiming success.
+  Future<void> _onCoveragePicked(String mode) async {
+    if (!widget.connected || _powerBusy) return;
+    setState(() => _wifiCoverage = mode);
+    _setPowerStatus('Applying coverage — the Wi-Fi radio restarts…');
+    setState(() => _powerBusy = true);
+    try {
+      final ok = await widget.client.setWifiCoverage(mode);
+      if (!ok) {
+        widget.onUnsupported?.call(
+          'SET_WIFI_COVERAGE',
+          'result=error on mode "$mode"',
+        );
+        _setPowerStatus(
+          'Firmware rejected coverage "$mode" — nothing changed.',
+          error: true,
+        );
+        widget.log(
+          formatCommandFailure(
+            command: 'SET_WIFI_COVERAGE',
+            result: 'error',
+            next: 'Left at the previous mode.',
+          ),
+        );
+      } else {
+        // The radio is bouncing; give it a beat, then verify with
+        // retries so "applied" means the device agrees.
+        String? read;
+        for (var attempt = 0; attempt < 4; attempt++) {
+          await Future<void>.delayed(const Duration(seconds: 3));
+          try {
+            read = await widget.client.getWifiCoverage();
+            if (read.isNotEmpty) break;
+          } catch (_) {
+            // Mid-restart hiccup — keep retrying.
+          }
+        }
+        if (read == null || read.isEmpty) {
+          _setPowerStatus(
+            'Coverage change sent. The device is restarting its Wi-Fi — '
+            'the new mode will show after it reconnects.',
+          );
+          widget.log('Wi-Fi coverage → "$mode" (read-back pending restart)');
+        } else {
+          final confirmed = normalizeWifiCoverageMode(read) == mode;
+          _setPowerStatus(
+            confirmed
+                ? 'Coverage applied — device reports '
+                    '"${_coverageLabel(read)}".'
+                : 'Coverage sent, but device reports '
+                    '"${_coverageLabel(read)}" — change may not have stuck.',
+            error: !confirmed,
+          );
+          widget.log('Wi-Fi coverage set to "$mode" (read back "$read")');
+        }
+      }
+    } catch (e) {
+      _setPowerStatus('Coverage write failed: $e', error: true);
+    } finally {
+      if (mounted) setState(() => _powerBusy = false);
+    }
+  }
+
+  /// Wi-Fi sleep applies the moment a preset is picked (same verify
+  /// pattern; the timer change may also bounce the radio briefly).
+  Future<void> _onSleepPicked(int minutes) async {
+    if (!widget.connected || _powerBusy) return;
+    setState(() => _wifiSleepMinutes = minutes);
+    _setPowerStatus('Applying Wi-Fi sleep…');
+    setState(() => _powerBusy = true);
+    try {
+      final ok = await widget.client.setWifiSleep(minutes);
+      if (!ok) {
+        widget.onUnsupported?.call(
+          'SET_WIFI_SLEEP',
+          'result=error on ${minutes}m',
+        );
+        _setPowerStatus(
+          'Firmware rejected Wi-Fi sleep ${minutes}m — nothing changed.',
+          error: true,
+        );
+        widget.log(
+          formatCommandFailure(
+            command: 'SET_WIFI_SLEEP',
+            result: 'error',
+            next: 'Left at the previous timer.',
+          ),
+        );
+      } else {
+        int? read;
+        for (var attempt = 0; attempt < 3; attempt++) {
+          await Future<void>.delayed(const Duration(seconds: 2));
+          try {
+            read = await widget.client.getWifiSleepMinutes();
+            if (read != null) break;
+          } catch (_) {}
+        }
+        _setPowerStatus(
+          read == null
+              ? 'Wi-Fi sleep set to $minutes min.'
+              : read == minutes
+              ? 'Wi-Fi sleep applied — device reports ${minutes}m.'
+              : 'Sleep sent, but device reports ${read}m.',
+          error: read != null && read != minutes,
+        );
+        widget.log('Wi-Fi sleep set to $minutes min');
+      }
+    } catch (e) {
+      _setPowerStatus('Wi-Fi sleep write failed: $e', error: true);
+    } finally {
+      if (mounted) setState(() => _powerBusy = false);
+    }
+  }
+
+  static String _coverageLabel(String raw) => wifiCoverageOptions
+      .firstWhere(
+        (o) => o.$1 == normalizeWifiCoverageMode(raw),
+        orElse: () => ('', raw, ''),
+      )
+      .$2;
 
   Future<void> _devicePowerAction(String kind) async {
     final confirm = await confirmAction(
@@ -280,16 +382,23 @@ class _SettingsTabState extends State<SettingsTab> {
             connected: widget.connected,
             onAction: _devicePowerAction,
           );
+          final wifi = _WifiAccessCard(
+            client: widget.client,
+            connected: widget.connected,
+            log: widget.log,
+            onUnsupported: widget.onUnsupported,
+          );
           final power = PowerCard(
             powerSave: _powerSave,
             wifiCoverage: _wifiCoverage,
             wifiSleepMinutes: _wifiSleepMinutes,
             busy: _powerBusy,
             connected: widget.connected,
-            onPowerSaveChanged: (v) => setState(() => _powerSave = v),
-            onCoverageChanged: (v) => setState(() => _wifiCoverage = v),
-            onSleepChanged: (v) => setState(() => _wifiSleepMinutes = v),
-            onApply: _applyPowerSave,
+            statusLine: _powerStatus,
+            statusIsError: _powerStatusError,
+            onPowerSaveChanged: _onPowerSavePicked,
+            onCoverageChanged: _onCoveragePicked,
+            onSleepChanged: _onSleepPicked,
           );
           final rawLog = GlassCard(
             padding: const EdgeInsets.all(14),
@@ -369,6 +478,8 @@ class _SettingsTabState extends State<SettingsTab> {
                           appearance,
                           const SizedBox(height: 10),
                           deviceActions,
+                          const SizedBox(height: 10),
+                          wifi,
                         ],
                       ),
                     ),
@@ -386,6 +497,8 @@ class _SettingsTabState extends State<SettingsTab> {
               appearance,
               const SizedBox(height: 10),
               deviceActions,
+              const SizedBox(height: 10),
+              wifi,
               const SizedBox(height: 10),
               sections,
             ],
@@ -762,6 +875,345 @@ class _ThemeSwitcher extends StatelessWidget {
       ],
       selected: selected,
       onChanged: (m) => ZteApp.setThemeMode(context, m),
+    );
+  }
+}
+
+/// WiFi access card (SSOT for the hotspot's name + password): shows the
+/// live SSID/security as the firmware reports it, and edits both via
+/// the stock "WiFi Basic" write (SET_WIFI_SSID1_SETTINGS, captured from
+/// this firmware's own service.js — passphrase Base64-encoded). The
+/// modem never returns the current password, so edits always type a new
+/// one. Applying restarts the hotspot: every device (this computer
+/// included) must reconnect with the new credentials.
+class _WifiAccessCard extends StatefulWidget {
+  final ZteClient client;
+  final bool connected;
+  final void Function(String line) log;
+  final void Function(String goformId, String reason)? onUnsupported;
+
+  const _WifiAccessCard({
+    required this.client,
+    required this.connected,
+    required this.log,
+    this.onUnsupported,
+  });
+
+  @override
+  State<_WifiAccessCard> createState() => _WifiAccessCardState();
+}
+
+class _WifiAccessCardState extends State<_WifiAccessCard> {
+  WlanInfo? _info;
+  bool _busy = false;
+  String? _status;
+  bool _statusError = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.connected) _load();
+  }
+
+  @override
+  void didUpdateWidget(_WifiAccessCard old) {
+    super.didUpdateWidget(old);
+    if (widget.connected && !old.connected) _load();
+  }
+
+  Future<void> _load() async {
+    if (!widget.connected) return;
+    try {
+      final info = await widget.client.getWlanSettings();
+      if (!mounted) return;
+      setState(() => _info = info);
+    } catch (e) {
+      widget.log('wifi settings load failed: $e');
+    }
+  }
+
+  Future<void> _edit() async {
+    final info = _info;
+    if (info == null || _busy) return;
+    final result = await showGlassModal<(String, String)>(
+      context,
+      icon: Icons.wifi_lock_outlined,
+      title: 'WiFi name & password',
+      subtitle: 'Applies immediately — everything reconnects',
+      body: _WifiForm(info: info),
+    );
+    if (result == null || !mounted) return;
+    final (ssid, password) = result;
+    final changedPass = !info.isOpen; // open networks send no password
+    final proceed = await confirmAction(
+      context,
+      icon: Icons.wifi_tethering,
+      title: 'Apply the new WiFi settings?',
+      message: 'Every connected device drops off — including this '
+          'computer — and must reconnect using '
+          '"$ssid"${changedPass ? ' and the new password' : ''}. '
+          'The MiFi stays reachable at 192.168.0.1 once you are back on.',
+      confirmLabel: 'Apply',
+    );
+    if (!proceed || !mounted) return;
+    setState(() {
+      _busy = true;
+      _status = 'Applying — the hotspot is restarting…';
+      _statusError = false;
+    });
+    try {
+      final ok = await widget.client.setWlanSettings(
+        ssid: ssid,
+        password: password,
+        authMode: info.authMode,
+        hideSsid: info.hideSsid,
+        maxStations: info.maxStations,
+        noForwarding: info.noForwarding,
+      );
+      if (!ok) {
+        widget.onUnsupported?.call(
+          'SET_WIFI_SSID1_SETTINGS',
+          'result=error on SSID "$ssid"',
+        );
+        widget.log(
+          formatCommandFailure(
+            command: 'SET_WIFI_SSID1_SETTINGS',
+            result: 'error',
+            next: 'The hotspot kept its previous name and password.',
+          ),
+        );
+        setState(() {
+          _status = 'The modem rejected the change — nothing was modified.';
+          _statusError = true;
+        });
+      } else {
+        widget.log(
+          'WiFi settings applied — hotspot restarting; reconnect to '
+          '"$ssid"${changedPass ? ' with the new password' : ''}.',
+        );
+        setState(() {
+          _status = 'Sent. The hotspot is restarting — reconnect this '
+              'computer to "$ssid"${changedPass ? ' with the new password' : ''}, '
+              'and the app will pick the session back up on its own.';
+        });
+      }
+    } catch (e) {
+      // The write usually lands even when the connection drops mid-reply
+      // (the radio restarts under us). Say "sent", not "failed".
+      widget.log('WiFi settings: connection dropped while applying ($e)');
+      setState(() {
+        _status = 'Connection dropped while applying — that usually means '
+            'the change landed. Reconnect to "$ssid" to verify.';
+      });
+    } finally {
+      if (mounted) setState(() => _busy = false);
+      unawaited(_load());
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.zc;
+    final info = _info;
+    return GlassCard(
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 32,
+                height: 32,
+                decoration: BoxDecoration(
+                  color: c.accent.withAlpha(30),
+                  borderRadius: BorderRadius.circular(9),
+                  border: Border.all(color: c.accent.withAlpha(90)),
+                ),
+                child: Icon(
+                  Icons.wifi_outlined,
+                  size: 17,
+                  color: c.accentText,
+                ),
+              ),
+              const SizedBox(width: 10),
+              const Expanded(child: SectionLabel('WiFi access')),
+              OutlinedButton.icon(
+                onPressed: !widget.connected || _busy || info == null
+                    ? null
+                    : _edit,
+                icon: const Icon(Icons.edit_outlined, size: 14),
+                label: const Text('Change', style: TextStyle(fontSize: 12)),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          if (info == null)
+            Text(
+              widget.connected
+                  ? 'Reading the hotspot settings…'
+                  : 'Log in to read the hotspot name and security.',
+              style: TextStyle(color: c.textMuted, fontSize: 12.5),
+            )
+          else ...[
+            _wifiRow(c, Icons.tag, 'Network name', info.ssid),
+            _wifiRow(c, Icons.lock_outline, 'Security', info.authLabel),
+            _wifiRow(c, Icons.group_outlined, 'Max devices', info.maxStations),
+          ],
+          if (_status != null) ...[
+            const SizedBox(height: 8),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(
+                  _statusError ? Icons.error_outline : Icons.info_outline,
+                  size: 13,
+                  color: _statusError ? c.danger : c.textMuted,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    _status!,
+                    style: TextStyle(
+                      color: _statusError ? c.danger : c.textSecondary,
+                      fontSize: 11.5,
+                      height: 1.4,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _wifiRow(ZteColors c, IconData icon, String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        children: [
+          Icon(icon, size: 14, color: c.textMuted),
+          const SizedBox(width: 8),
+          Text(
+            label,
+            style: TextStyle(color: c.textSecondary, fontSize: 12.5),
+          ),
+          const Spacer(),
+          Flexible(
+            child: Text(
+              value.isEmpty ? '—' : value,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.right,
+              style: TextStyle(
+                color: c.textPrimary,
+                fontSize: 12.5,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Name + new-password form for [_WifiAccessCard]. Returns (ssid,
+/// password); the password field starts empty because the modem never
+/// reveals the current one. Validation: SSID 1–32 chars, password 8+.
+class _WifiForm extends StatefulWidget {
+  final WlanInfo info;
+
+  const _WifiForm({required this.info});
+
+  @override
+  State<_WifiForm> createState() => _WifiFormState();
+}
+
+class _WifiFormState extends State<_WifiForm> {
+  late final TextEditingController _ssid = TextEditingController(
+    text: widget.info.ssid,
+  );
+  final _pass = TextEditingController();
+  bool _show = false;
+
+  bool get _ssidValid =>
+      _ssid.text.trim().isNotEmpty && _ssid.text.trim().length <= 32;
+  bool get _passValid =>
+      widget.info.isOpen || _pass.text.length >= 8;
+
+  void _submit() {
+    if (!_ssidValid || !_passValid) return;
+    Navigator.of(context).pop((_ssid.text.trim(), _pass.text));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        TextField(
+          controller: _ssid,
+          keyboardType: TextInputType.text,
+          maxLength: 32,
+          decoration: const InputDecoration(
+            labelText: 'Network name (SSID)',
+            isDense: true,
+          ),
+          onChanged: (_) => setState(() {}),
+          onSubmitted: (_) => _submit(),
+        ),
+        const SizedBox(height: 10),
+        TextField(
+          controller: _pass,
+          obscureText: !_show,
+          keyboardType: TextInputType.visiblePassword,
+          decoration: InputDecoration(
+            labelText: widget.info.isOpen
+                ? 'Password (open network)'
+                : 'New password (min 8 characters)',
+            isDense: true,
+            suffixIcon: IconButton(
+              icon: Icon(
+                _show ? Icons.visibility_off : Icons.visibility,
+                size: 18,
+              ),
+              onPressed: () => setState(() => _show = !_show),
+            ),
+          ),
+          onChanged: (_) => setState(() {}),
+          onSubmitted: (_) => _submit(),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          'The current password cannot be read back from the modem — '
+          'type the new one in full.',
+          style: TextStyle(
+            color: context.zc.textMuted,
+            fontSize: 11,
+            height: 1.4,
+          ),
+        ),
+        const SizedBox(height: 12),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: [
+            OutlinedButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('Cancel'),
+            ),
+            const SizedBox(width: 8),
+            ElevatedButton(
+              onPressed: _ssidValid && _passValid ? _submit : null,
+              child: const Text('Continue'),
+            ),
+          ],
+        ),
+      ],
     );
   }
 }

@@ -7,6 +7,8 @@ library;
 ///
 /// Honest limit, stated in the UI: per-client traffic is not shown —
 /// this firmware exposes no trustworthy per-station counters.
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../core/device_store.dart';
@@ -35,6 +37,11 @@ class DeviceIntelCard extends StatefulWidget {
 
 class _DeviceIntelCardState extends State<DeviceIntelCard> {
   DeviceStore _store = const DeviceStore();
+
+  /// Firmware-saved aliases (mac → name) — the same names the stock web
+  /// UI shows. They win over the local [KnownDevice.customName], which
+  /// now only serves as fallback when the modem rejected the rename.
+  Map<String, String> _hostnames = {};
   bool _busy = false;
   bool _showHistory = false;
 
@@ -67,6 +74,13 @@ class _DeviceIntelCardState extends State<DeviceIntelCard> {
     setState(() => _busy = true);
     try {
       final stations = await widget.client.getConnectedDevices();
+      // Aliases are best-effort: an empty/failed read just means rows
+      // fall back to local names — never a card failure.
+      try {
+        _hostnames = await widget.client.getDeviceHostnames();
+      } catch (e) {
+        widget.log('device aliases read failed: $e');
+      }
       final merged = _store.merge(stations);
       _store = merged.store;
       await _store.save();
@@ -92,20 +106,49 @@ class _DeviceIntelCardState extends State<DeviceIntelCard> {
     }
   }
 
+  /// Name a device on the modem (EDIT_HOSTNAME — the same alias the
+  /// stock web UI edits). The modem rejects empty names (verified
+  /// live), so "clear" writes the DHCP hostname instead; when the
+  /// modem refuses entirely, the name is kept locally so it is never
+  /// silently lost.
   Future<void> _rename(KnownDevice d) async {
-    final name = await showGlassModal<String>(
+    final current = _hostnames[d.mac.toUpperCase()] ?? d.customName;
+    final name = await showDeviceRenameDialog(
       context,
-      icon: Icons.edit_outlined,
-      title: 'Name this device',
-      subtitle: d.mac,
-      body: _RenameForm(initial: d.customName, hint: d.lastHostname),
+      mac: d.mac,
+      initial: current,
+      hint: d.lastHostname,
     );
     if (name == null || !mounted) return;
+    if (widget.connected && d.mac.isNotEmpty) {
+      final effective = name.isEmpty ? d.lastHostname : name;
+      try {
+        final ok = await widget.client.setDeviceHostname(d.mac, effective);
+        if (ok) {
+          setState(
+            () => _hostnames[d.mac.toUpperCase()] = effective,
+          );
+          await _store.save();
+          widget.log(
+            name.isEmpty
+                ? 'name reset to "${d.lastHostname}" on the modem'
+                : 'device named on modem: ${d.mac} → "$name"',
+          );
+          unawaited(_refresh());
+          return;
+        }
+        widget.log(
+          'modem rejected the name (result=error) — kept "$name" locally',
+        );
+      } catch (e) {
+        widget.log('modem rename failed: $e — kept "$name" locally');
+      }
+    }
     setState(() {
-      _store = _store.withDevice(d.copyWith(customName: name.trim()));
+      _store = _store.withDevice(d.copyWith(customName: name));
     });
     await _store.save();
-    widget.log('device renamed: ${d.mac} → "${name.trim()}"');
+    widget.log('device renamed locally: ${d.mac} → "$name"');
   }
 
   Future<void> _toggleImportant(KnownDevice d) async {
@@ -171,8 +214,9 @@ class _DeviceIntelCardState extends State<DeviceIntelCard> {
             ],
           ),
           Text(
-            'Names + stars live on this device only. Per-client traffic '
-            'is not shown — the firmware reports no trustworthy counters.',
+            'Names + stars live on the MiFi — the stock web UI shows the '
+            'same names. Per-client traffic is not shown: the firmware '
+            'reports no trustworthy counters.',
             style: TextStyle(color: c.textMuted, fontSize: 11.5),
           ),
           const SizedBox(height: 8),
@@ -258,7 +302,11 @@ class _DeviceIntelCardState extends State<DeviceIntelCard> {
     KnownDevice d,
     bool here,
   ) {
-    final title = d.customName.isEmpty ? d.lastHostname : d.customName;
+    final alias = _hostnames[d.mac.toUpperCase()];
+    final custom = alias != null && alias.isNotEmpty
+        ? alias
+        : d.customName;
+    final title = custom.isEmpty ? d.lastHostname : custom;
     final sub = [
       if (d.lastIp.isNotEmpty) d.lastIp,
       if (d.mac.isNotEmpty) d.mac,
@@ -299,7 +347,7 @@ class _DeviceIntelCardState extends State<DeviceIntelCard> {
                           ),
                         ),
                       ),
-                      if (d.customName.isNotEmpty) ...[
+                      if (custom.isNotEmpty && custom != d.lastHostname) ...[
                         const SizedBox(width: 6),
                         Text(
                           d.lastHostname,
@@ -354,66 +402,4 @@ String _spanLabel(Duration d) {
   if (d.inHours < 1) return '${d.inMinutes}m';
   if (d.inHours < 24) return '${d.inHours}h ${d.inMinutes % 60}m';
   return '${d.inDays}d ${d.inHours % 24}h';
-}
-
-/// Rename dialog body: returns the trimmed name (empty = clear).
-class _RenameForm extends StatefulWidget {
-  final String initial;
-  final String hint;
-
-  const _RenameForm({required this.initial, required this.hint});
-
-  @override
-  State<_RenameForm> createState() => _RenameFormState();
-}
-
-class _RenameFormState extends State<_RenameForm> {
-  late final TextEditingController _ctrl = TextEditingController(
-    text: widget.initial,
-  );
-
-  @override
-  void dispose() {
-    _ctrl.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        TextField(
-          controller: _ctrl,
-          autofocus: true,
-          maxLength: 24,
-          decoration: InputDecoration(
-            hintText: widget.hint.isEmpty ? 'e.g. Work laptop' : widget.hint,
-            isDense: true,
-          ),
-          onSubmitted: (_) => Navigator.of(context).pop(_ctrl.text.trim()),
-        ),
-        const SizedBox(height: 10),
-        Row(
-          children: [
-            Expanded(
-              child: OutlinedButton(
-                onPressed: () => Navigator.of(context).pop(''),
-                child: const Text('Clear'),
-              ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: ElevatedButton(
-                onPressed: () =>
-                    Navigator.of(context).pop(_ctrl.text.trim()),
-                child: const Text('Save'),
-              ),
-            ),
-          ],
-        ),
-      ],
-    );
-  }
 }

@@ -90,6 +90,20 @@ const knownCommands = <String, ModemCommand>{
     label: 'Wi-Fi sleep timer',
     nextAction: 'This firmware may not support it — keep the current timer.',
   ),
+  'SET_WIFI_SSID1_SETTINGS': ModemCommand(
+    id: 'SET_WIFI_SSID1_SETTINGS',
+    kind: CapabilityKind.writable,
+    label: 'WiFi name & password',
+    nextAction:
+        'The hotspot keeps its previous credentials — nothing was changed.',
+  ),
+  'EDIT_HOSTNAME': ModemCommand(
+    id: 'EDIT_HOSTNAME',
+    kind: CapabilityKind.writable,
+    label: 'Device alias',
+    nextAction:
+        'Empty names are rejected; name it locally on the Device intel card instead.',
+  ),
   'REBOOT_DEVICE': ModemCommand(
     id: 'REBOOT_DEVICE',
     kind: CapabilityKind.writable,

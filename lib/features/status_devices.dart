@@ -13,14 +13,20 @@ import '../core/zte_utils.dart';
 
 /// Connected clients with metadata, fully expanded by default — the
 /// Status view keeps every client visible (device-management controls
-/// live on the Settings tab). Per-client hostname, IP, MAC, and
-/// connection time (shown only when the firmware reports it).
+/// live on the Settings tab). Per-client name (firmware alias — the
+/// name the stock web UI lets you set — wins over the DHCP hostname),
+/// IP, MAC, and connection time (shown only when the firmware reports
+/// it). The pencil renames on the modem via EDIT_HOSTNAME.
 class DevicesCard extends StatelessWidget {
   final List<AttachedDevice> devices;
+
+  /// Firmware-saved aliases keyed by MAC (upper-case, as parsed).
+  final Map<String, String> aliases;
   final DateTime? devicesAt;
   final bool busy;
   final bool connected;
   final VoidCallback? onRefresh;
+  final ValueChanged<AttachedDevice>? onRename;
 
   const DevicesCard({
     super.key,
@@ -28,7 +34,9 @@ class DevicesCard extends StatelessWidget {
     required this.devicesAt,
     required this.busy,
     required this.connected,
+    this.aliases = const {},
     this.onRefresh,
+    this.onRename,
   });
 
   @override
@@ -132,7 +140,7 @@ class DevicesCard extends StatelessWidget {
                               mainAxisSize: MainAxisSize.min,
                               children: [
                                 Text(
-                                  devices[index].hostname,
+                                  displayName(devices[index]),
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
@@ -167,6 +175,21 @@ class DevicesCard extends StatelessWidget {
                               ],
                             ),
                           ),
+                          // Rename on the modem — the same alias the
+                          // stock web UI shows and edits.
+                          IconButton(
+                            tooltip: 'Rename device',
+                            visualDensity: VisualDensity.compact,
+                            onPressed:
+                                !connected || devices[index].mac.isEmpty
+                                ? null
+                                : () => onRename?.call(devices[index]),
+                            icon: Icon(
+                              Icons.edit_outlined,
+                              size: 15,
+                              color: c.textMuted,
+                            ),
+                          ),
                         ],
                       ),
                     ),
@@ -177,6 +200,18 @@ class DevicesCard extends StatelessWidget {
       ),
     );
   }
+}
+
+/// What to call a connected device: the firmware-saved alias (set from
+/// this app or the stock web UI) wins, then the DHCP hostname. Pure +
+/// tested.
+String displayName(
+  AttachedDevice d, {
+  Map<String, String> aliases = const {},
+}) {
+  final alias = aliases[d.mac.toUpperCase()];
+  if (alias != null && alias.isNotEmpty) return alias;
+  return d.hostname;
 }
 
 class MetaRow extends StatelessWidget {
@@ -222,11 +257,13 @@ String batterySaverLabel(String raw) => switch (raw) {
   _ => 'Firmware value: "$raw"',
 };
 
-/// ZTE Wi-Fi coverage modes, matching the official ZTE app structure.
+/// ZTE Wi-Fi coverage modes — the values this firmware actually stores
+/// (probed live; the old 0/1/2 were silently ignored). Order = smallest
+/// to largest footprint.
 const wifiCoverageOptions = <(String, String, String)>{
-  ('0', 'Short range', 'Smallest Wi-Fi footprint — lowest battery drain'),
-  ('1', 'Standard', 'Balanced range and power use'),
-  ('2', 'Pass-through wall', 'Strongest signal through walls — highest battery drain'),
+  ('short_mode', 'Short range', 'Smallest Wi-Fi footprint — lowest battery drain'),
+  ('standard_mode', 'Standard', 'Balanced range and power use'),
+  ('long_mode', 'Pass-through wall', 'Strongest signal through walls — highest battery drain'),
 };
 
 /// Wi-Fi sleep presets (minutes), matching the official ZTE app.
@@ -279,16 +316,26 @@ class DeviceActionsCard extends StatelessWidget {
 /// Battery Saver, Wi-Fi Coverage (Short range / Standard / Pass-through
 /// wall, with battery-consumption warnings) and Wi-Fi Sleep presets.
 /// Uses the custom [GlassSelector] — never a Material dropdown.
+///
+/// Every pick applies to the modem IMMEDIATELY (the old flow parked the
+/// choice in widget state behind an easy-to-miss Apply button, so picks
+/// looked "fancy but do nothing"). Feedback lands in the inline status
+/// line the parent fills after each apply — including the verified
+/// read-back, since a coverage change briefly restarts the WLAN.
 class PowerCard extends StatelessWidget {
   final String powerSave;
   final String wifiCoverage;
   final int? wifiSleepMinutes; // null = firmware did not report
   final bool busy;
   final bool connected;
+
+  /// One-line outcome of the last apply ("Coverage applied — device now
+  /// reports Standard", or a rejection reason). Null = quiet.
+  final String? statusLine;
+  final bool statusIsError;
   final ValueChanged<String>? onPowerSaveChanged;
   final ValueChanged<String>? onCoverageChanged;
   final ValueChanged<int>? onSleepChanged;
-  final VoidCallback? onApply;
 
   const PowerCard({
     super.key,
@@ -297,10 +344,11 @@ class PowerCard extends StatelessWidget {
     required this.wifiSleepMinutes,
     required this.busy,
     required this.connected,
+    this.statusLine,
+    this.statusIsError = false,
     this.onPowerSaveChanged,
     this.onCoverageChanged,
     this.onSleepChanged,
-    this.onApply,
   });
 
   @override
@@ -336,12 +384,9 @@ class PowerCard extends StatelessWidget {
     }
     final saver = powerSave.isEmpty ? '0' : powerSave;
 
-    // Coverage: normalize unknown firmware values onto Standard unless
-    // they match a known option.
-    final knownCoverage = wifiCoverageOptions
-        .map((o) => o.$1)
-        .contains(wifiCoverage);
-    final coverage = knownCoverage ? wifiCoverage : '1';
+    // Coverage: normalize unknown/legacy values onto the real mode
+    // domain (probed live: short_mode / standard_mode / long_mode).
+    final coverage = normalizeWifiCoverageMode(wifiCoverage);
 
     // Sleep: pick the closest known preset when the firmware value is
     // not an exact match (e.g. 90s rounds to a preset).
@@ -358,25 +403,7 @@ class PowerCard extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          Row(
-            children: [
-              const Expanded(child: SectionLabel('Power management')),
-              ElevatedButton(
-                style: ElevatedButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 6,
-                  ),
-                  minimumSize: const Size(0, 32),
-                ),
-                onPressed: !connected || busy ? null : onApply,
-                child: Text(
-                  busy ? 'Applying…' : 'Apply',
-                  style: const TextStyle(fontSize: 12),
-                ),
-              ),
-            ],
-          ),
+          const SectionLabel('Power management'),
           const SizedBox(height: 4),
           // Compact rows: label left, current value right, tap opens
           // the glass modal. Three rows instead of three stacked fields.
@@ -384,7 +411,7 @@ class PowerCard extends StatelessWidget {
             icon: Icons.battery_saver_outlined,
             label: 'Battery Saver',
             value: batterySaverLabel(saver),
-            enabled: connected,
+            enabled: connected && !busy,
             onTap: () async {
               final picked = await _pick<String>(
                 context,
@@ -395,21 +422,23 @@ class PowerCard extends StatelessWidget {
                     (o.value, o.label, o.hint ?? '', o.icon),
                 ],
               );
-              if (picked != null) onPowerSaveChanged?.call(picked);
+              if (picked != null && picked != saver) {
+                onPowerSaveChanged?.call(picked);
+              }
             },
           ),
           _PowerRow(
             icon: switch (coverage) {
-              '0' => Icons.home_outlined,
-              '2' => Icons.domain_outlined,
+              'short_mode' => Icons.home_outlined,
+              'long_mode' => Icons.domain_outlined,
               _ => Icons.wifi_2_bar_outlined,
             },
             label: 'Wi-Fi Coverage',
             value: wifiCoverageOptions
                 .firstWhere((o) => o.$1 == coverage)
                 .$2,
-            enabled: connected,
-            warn: coverage == '2',
+            enabled: connected && !busy,
+            warn: coverage == 'long_mode',
             onTap: () async {
               final picked = await _pick<String>(
                 context,
@@ -422,21 +451,23 @@ class PowerCard extends StatelessWidget {
                       name,
                       hint,
                       switch (value) {
-                        '0' => Icons.home_outlined,
-                        '2' => Icons.domain_outlined,
+                        'short_mode' => Icons.home_outlined,
+                        'long_mode' => Icons.domain_outlined,
                         _ => Icons.wifi_2_bar_outlined,
                       },
                     ),
                 ],
               );
-              if (picked != null) onCoverageChanged?.call(picked);
+              if (picked != null && picked != coverage) {
+                onCoverageChanged?.call(picked);
+              }
             },
           ),
           _PowerRow(
             icon: sleep == 0 ? Icons.all_inclusive : Icons.bedtime_outlined,
             label: 'Wi-Fi Sleep',
             value: wifiSleepOptions.firstWhere((o) => o.$1 == sleep).$2,
-            enabled: connected,
+            enabled: connected && !busy,
             onTap: () async {
               final picked = await _pick<int>(
                 context,
@@ -452,11 +483,13 @@ class PowerCard extends StatelessWidget {
                     ),
                 ],
               );
-              if (picked != null) onSleepChanged?.call(picked);
+              if (picked != null && picked != sleep) {
+                onSleepChanged?.call(picked);
+              }
             },
           ),
           // Battery-consumption warning for the high-power mode only.
-          if (coverage == '2')
+          if (coverage == 'long_mode')
             Padding(
               padding: const EdgeInsets.only(top: 6),
               child: Row(
@@ -474,6 +507,30 @@ class PowerCard extends StatelessWidget {
                 ],
               ),
             ),
+          // Outcome of the last apply: verified read-back, a rejection
+          // reason, or "applying…" — never silent, never guessed.
+          if (statusLine != null) ...[
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                Icon(
+                  statusIsError ? Icons.error_outline : Icons.check_circle_outline,
+                  size: 13,
+                  color: statusIsError ? c.danger : c.live,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    statusLine!,
+                    style: TextStyle(
+                      color: statusIsError ? c.danger : c.textSecondary,
+                      fontSize: 11,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
         ],
       ),
     );

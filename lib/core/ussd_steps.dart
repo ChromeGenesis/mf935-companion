@@ -92,12 +92,15 @@ class UssdShortcut {
       [code.trim(), ...steps.map((s) => s.trim())].join(' \u2192 ');
 
   /// A carrier menu asking for a PIN: "Enter PIN to…", "Please enter
-  /// your PIN", "Type PIN", … Matched loosely on purpose — carriers
-  /// phrase it a dozen ways, and missing one leaks a secret.
-  static final pinPromptPattern = RegExp(
-    r'(enter|type|input|provide|required).{0,30}\bpin\b|\bpin\b.{0,30}(enter|input|type|provide|required|confirm|needed)',
-    caseSensitive: false,
-  );
+  /// your PIN", "PIN:", "Type PIN", … Matched on the word "PIN" alone,
+  /// on purpose: carriers phrase it a dozen ways and verb-anchored
+  /// patterns ("enter … pin") missed real prompts like `Enter your
+  /// 4-digit PIN:` — which leaked the typed answer into the history in
+  /// the clear. A missed prompt is far worse than an over-armed one:
+  /// arming only ever PREFILLS the saved PIN into the reply field (the
+  /// user still sends it), while missing one stores a secret. Runners
+  /// additionally gate on the reply actually awaiting input.
+  static final pinPromptPattern = RegExp(r'\bpin\b', caseSensitive: false);
 
   /// True when the modem is asking for a PIN right now.
   static bool isPinPrompt(String text) => pinPromptPattern.hasMatch(text);
@@ -186,6 +189,20 @@ Future<UssdRunResult> runUssdShortcut(
     if (!reply.needsReply) break; // terminal reply: nothing left to answer
     final answer = shortcut.steps[i].trim();
     if (answer.isEmpty) continue;
+    // A PIN prompt is a secret, not a menu: never type a scripted menu
+    // option into it. A step that IS PIN-shaped stays allowed — saving a
+    // PIN inside a shortcut is a deliberate act (it renders as ••••).
+    if (UssdShortcut.isPinPrompt(reply.text) &&
+        !UssdShortcut.looksLikePin(answer)) {
+      return UssdRunResult(
+        opening: opening,
+        steps: steps,
+        stop: UssdStop.rejected,
+        message:
+            'The menu is asking for a PIN — step ${i + 1} ("$answer") is '
+            'not one. Answer the PIN by hand.',
+      );
+    }
     bool accepted;
     UssdResult next;
     try {

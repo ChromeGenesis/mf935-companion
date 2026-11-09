@@ -106,6 +106,36 @@ void main() {
         contains('stopped'));
   });
 
+  test('The runner never types a menu option into a PIN prompt', () async {
+    // The modem asks for a PIN but the script's next step is a menu
+    // digit: the guard must stop BEFORE typing anything.
+    final client = _MenuClient('1 Buy data', [
+      'Enter PIN to confirm',
+      'unreached',
+    ]);
+    final run = await runUssdShortcut(
+      client,
+      UssdShortcut('*939#', ['1', '3']),
+    );
+    expect(client.answers, ['1'], reason: 'step 2 is not a PIN, must not type');
+    expect(run.stop, UssdStop.rejected);
+    expect(run.message, contains('asking for a PIN'));
+  });
+
+  test('A PIN-shaped scripted step is allowed into a PIN prompt', () async {
+    final client = _MenuClient('1 Buy data', [
+      'Enter PIN to confirm',
+      'Done.',
+    ]);
+    final run = await runUssdShortcut(
+      client,
+      UssdShortcut('*939#', ['1', '4321']),
+    );
+    expect(client.answers, ['1', '4321']);
+    expect(run.stop, UssdStop.completed);
+    expect(run.finalReply.text, 'Done.');
+  });
+
   test('Saved shortcuts keep their steps through JSON and auto-remember', () {
     final saved = UssdSaved(code: '*312#', label: 'My plan', steps: const ['3', '1']);
     final back = UssdSaved.fromJson(saved.toJson());

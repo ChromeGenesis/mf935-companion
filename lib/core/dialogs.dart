@@ -227,3 +227,81 @@ Future<bool> confirmAction(
   );
   return ok == true;
 }
+
+/// Name a connected device: returns the trimmed name (empty = clear the
+/// name), or null when cancelled. Shared by the Status device list and
+/// the Device intel card — one dialog, one naming UX.
+Future<String?> showDeviceRenameDialog(
+  BuildContext context, {
+  required String mac,
+  String initial = '',
+  String hint = '',
+}) {
+  return showGlassModal<String>(
+    context,
+    icon: Icons.edit_outlined,
+    title: 'Name this device',
+    subtitle: mac,
+    body: _RenameForm(initial: initial, hint: hint),
+  );
+}
+
+class _RenameForm extends StatefulWidget {
+  final String initial;
+  final String hint;
+
+  const _RenameForm({required this.initial, required this.hint});
+
+  @override
+  State<_RenameForm> createState() => _RenameFormState();
+}
+
+class _RenameFormState extends State<_RenameForm> {
+  late final TextEditingController _ctrl = TextEditingController(
+    text: widget.initial,
+  );
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        TextField(
+          controller: _ctrl,
+          autofocus: true,
+          maxLength: 24,
+          decoration: InputDecoration(
+            hintText: widget.hint.isEmpty ? 'e.g. Work laptop' : widget.hint,
+            isDense: true,
+          ),
+          onSubmitted: (_) => Navigator.of(context).pop(_ctrl.text.trim()),
+        ),
+        const SizedBox(height: 10),
+        Row(
+          children: [
+            Expanded(
+              child: OutlinedButton(
+                onPressed: () => Navigator.of(context).pop(''),
+                child: const Text('Clear'),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: ElevatedButton(
+                onPressed: () => Navigator.of(context).pop(_ctrl.text.trim()),
+                child: const Text('Save'),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
