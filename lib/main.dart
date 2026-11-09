@@ -52,21 +52,29 @@ Future<void> main() async {
   // ask once at boot so alerts actually appear.
   await requestNotificationPermission(_notifications);
 
+  // Best-effort: stock GNOME and other tray-less desktops have no StatusNotifier
+  // host, and tray_manager's Linux build leaves setToolTip unimplemented —
+  // either way the app must still boot. Without this guard main() dies here
+  // and runApp() below never runs (blank launch from the desktop icon).
   if (isDesktop) {
-    await trayManager.setToolTip('MiFi Companion');
     try {
-      await trayManager.setIcon('assets/tray_icon.ico');
+      await trayManager.setToolTip('MiFi Companion');
+      try {
+        await trayManager.setIcon('assets/tray_icon.ico');
+      } catch (_) {
+        // No tray icon asset yet — tooltip + menu still work.
+      }
+      await trayManager.setContextMenu(
+        Menu(
+          items: [
+            MenuItem(key: 'show', label: 'Show'),
+            MenuItem(key: 'quit', label: 'Quit'),
+          ],
+        ),
+      );
     } catch (_) {
-      // No tray icon asset yet — tooltip + menu still work.
+      // No system tray on this desktop — windowed mode only.
     }
-    await trayManager.setContextMenu(
-      Menu(
-        items: [
-          MenuItem(key: 'show', label: 'Show'),
-          MenuItem(key: 'quit', label: 'Quit'),
-        ],
-      ),
-    );
   }
 
   // Restore the saved theme mode + accent before the first frame.
