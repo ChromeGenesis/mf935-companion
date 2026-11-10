@@ -8,13 +8,11 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/monitor_modes.dart';
-import '../core/charge_plug.dart';
 import '../core/theme.dart';
 import '../core/ui_kit.dart';
 
 const _lowOptions = <int>[10, 15, 20, 25, 30];
 const _targetOptions = <int>[60, 70, 80, 85, 90];
-const _resumeOptions = <int>[50, 60, 70];
 
 class MonitorModesCard extends StatefulWidget {
   final VoidCallback? onChanged;
@@ -27,9 +25,6 @@ class MonitorModesCard extends StatefulWidget {
 
 class _MonitorModesCardState extends State<MonitorModesCard> {
   MonitorSettings _settings = const MonitorSettings();
-  ChargePlugConfig _plug = const ChargePlugConfig();
-  final _hostCtrl = TextEditingController();
-  String? _plugTest;
   List<BatterySample> _samples = const [];
   bool _ready = false;
   bool _busy = false;
@@ -40,30 +35,19 @@ class _MonitorModesCardState extends State<MonitorModesCard> {
     _load();
   }
 
-  @override
-  void dispose() {
-    _hostCtrl.dispose();
-    super.dispose();
-  }
-
   Future<void> _load() async {
     MonitorSettings s;
-    ChargePlugConfig plug;
     List<BatterySample> samples = const [];
     try {
       s = await MonitorSettings.load();
-      plug = await ChargePlugConfig.load();
       final prefs = await SharedPreferences.getInstance();
       samples = BatterySamples.decode(prefs.getString(BatterySamples.key));
     } catch (_) {
       s = const MonitorSettings();
-      plug = const ChargePlugConfig();
     }
     if (mounted) {
       setState(() {
         _settings = s;
-        _plug = plug;
-        if (_hostCtrl.text.isEmpty) _hostCtrl.text = plug.host;
         _samples = samples;
         _ready = true;
       });
@@ -81,36 +65,6 @@ class _MonitorModesCardState extends State<MonitorModesCard> {
     } catch (_) {}
     if (mounted) setState(() => _busy = false);
     if (modeChanged) widget.onChanged?.call();
-  }
-
-  Future<void> _savePlug(ChargePlugConfig p) async {
-    setState(() {
-      _plug = p;
-      _plugTest = null;
-      _busy = true;
-    });
-    try {
-      await p.save();
-    } catch (_) {}
-    if (mounted) setState(() => _busy = false);
-    widget.onChanged?.call();
-  }
-
-  /// Pings the plug and reports its relay state inline — proves the IP
-  /// and API generation before the automation ever depends on them.
-  Future<void> _testPlug() async {
-    final cfg = ChargePlugConfig(
-      enabled: _plug.enabled,
-      host: _hostCtrl.text.trim(),
-      api: _plug.api,
-      resumePercent: _plug.resumePercent,
-    );
-    setState(() => _plugTest = '…');
-    final state = await ChargePlugClient(cfg).readRelay();
-    if (mounted) {
-      setState(() => _plugTest =
-          state == null ? 'unreachable' : (state ? 'on' : 'off'));
-    }
   }
 
   @override
@@ -362,159 +316,6 @@ class _MonitorModesCardState extends State<MonitorModesCard> {
                 ),
               ),
             ),
-            const SizedBox(height: 6),
-            Row(
-              children: [
-                Icon(Icons.power_outlined, size: 15, color: c.textMuted),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Flexible(
-                        child: Text(
-                          'Smart plug cuts charger',
-                          style: TextStyle(
-                            color: c.textSecondary,
-                            fontSize: 12.5,
-                          ),
-                        ),
-                      ),
-                      const ExplainTip(
-                        title: 'Smart plug automation',
-                        body:
-                            'True automatic charge limiting: a Shelly plug '
-                            'on this Wi-Fi powers the MiFi charger. The '
-                            'poller cuts it at your charge target and '
-                            'restores it at the resume level. Needs the '
-                            'plug IP below and its local API on (no cloud). '
-                            'A dead plug fails safe — charging continues.',
-                      ),
-                    ],
-                  ),
-                ),
-                Switch(
-                  value: _plug.enabled,
-                  activeThumbColor: c.accentText,
-                  onChanged: (v) => _savePlug(
-                    ChargePlugConfig(
-                      enabled: v,
-                      host: _hostCtrl.text.trim(),
-                      api: _plug.api,
-                      resumePercent: _plug.resumePercent,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            if (_plug.enabled) ...[
-              const SizedBox(height: 4),
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _hostCtrl,
-                      keyboardType: TextInputType.text,
-                      style: TextStyle(
-                          color: c.textPrimary, fontSize: 12.5),
-                      decoration: InputDecoration(
-                        filled: false,
-                        isDense: true,
-                        labelText: 'Plug IP (e.g. 192.168.0.50)',
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 12,
-                        ),
-                      ),
-                      onSubmitted: (_) => _savePlug(
-                        ChargePlugConfig(
-                          enabled: true,
-                          host: _hostCtrl.text.trim(),
-                          api: _plug.api,
-                          resumePercent: _plug.resumePercent,
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  PillSwitcher<PlugApi>(
-                    options: [
-                      for (final a in PlugApi.values)
-                        PillOption(value: a, label: plugApiLabel(a)),
-                    ],
-                    selected: _plug.api,
-                    onChanged: (a) => _savePlug(
-                      ChargePlugConfig(
-                        enabled: true,
-                        host: _hostCtrl.text.trim(),
-                        api: a,
-                        resumePercent: _plug.resumePercent,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 4),
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      'Resume charging at',
-                      style: TextStyle(
-                          color: c.textSecondary, fontSize: 12.5),
-                    ),
-                  ),
-                  PillSwitcher<int>(
-                    options: [
-                      for (final p in _resumeOptions)
-                        PillOption(value: p, label: '$p%'),
-                    ],
-                    selected: _plug.resumePercent,
-                    onChanged: (p) => _savePlug(
-                      ChargePlugConfig(
-                        enabled: true,
-                        host: _hostCtrl.text.trim(),
-                        api: _plug.api,
-                        resumePercent: p,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 4),
-              Row(
-                children: [
-                  InkWell(
-                    onTap: _testPlug,
-                    borderRadius: BorderRadius.circular(8),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 8, vertical: 4),
-                      child: Text(
-                        'Test plug',
-                        style: TextStyle(
-                          color: c.accentText,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                  ),
-                  if (_plugTest != null) ...[
-                    const SizedBox(width: 8),
-                    Text(
-                      _plugTest == '…'
-                          ? 'probing…'
-                          : 'plug reports: $_plugTest',
-                      style: TextStyle(
-                        color: c.textMuted,
-                        fontSize: 11.5,
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ],
           ],
         ],
       ),

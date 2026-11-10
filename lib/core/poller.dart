@@ -5,7 +5,6 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'monitor_modes.dart';
-import 'charge_plug.dart';
 import 'notifications.dart';
 import 'zte_client.dart';
 
@@ -48,22 +47,6 @@ class ZtePoller {
   /// feature. 100 is covered by the full-battery toast instead.
   int chargeTargetPercent = 80;
   bool chargeTargetNotify = true;
-
-  /// Smart-plug automation: when configured, the poller closes the loop
-  /// the firmware cannot — relay OFF at the target, back ON at resume.
-  /// Null client (tests, unconfigured) disables it without a flag check
-  /// at every call site.
-  ChargePlugConfig plugConfig = const ChargePlugConfig();
-  ChargePlugClient? plugClient;
-
-  /// Last relay state WE commanded. Guards the relay against a command per
-  /// tick; null (boot, manual toggles in the deadband) just means the next
-  /// decisive tick commands fresh.
-  bool? _plugLastCommand;
-
-  /// Latches the unreachable-plug toast so a dead plug notifies once,
-  /// not every 30 s.
-  bool _plugFailed = false;
 
   /// Fires once per unreachable episode (at the same 3-strike
   /// escalation as the toast) so smart-alert engines can record the
@@ -252,11 +235,6 @@ class ZtePoller {
       _targetSince = null;
     }
 
-    // Smart-plug loop: cut the charger at the target, restore at resume.
-    // Fail-safe by construction — any unknown (no client, disabled, no
-    // reading, dead plug) leaves the relay exactly as found.
-    await _driveChargePlug(battery, charging, target);
-
     // Signal lost / restored.
     if (signal != null && signal <= 0) {
       if (!_noSignalNotified) {
@@ -336,46 +314,6 @@ class ZtePoller {
 
   Future<void> _notify(String title, String body, {String? otpCode}) =>
       showAlert(_notifications, title, body, otpCode: otpCode);
-
-  /// Smart-plug drive: the one place that commands the relay. Sends at
-  /// most one command per state change; every other tick holds. Toasts
-  /// transitions so the user sees the charger being cut/restored; a dead
-  /// plug toasts once and is otherwise left alone (fail-safe = charging).
-  Future<void> _driveChargePlug(
-    int? battery,
-    bool charging,
-    int target,
-  ) async {
-    final client = plugClient;
-    final cfg = plugConfig;
-    if (client == null || !cfg.enabled || cfg.host.isEmpty) return;
-    final want = plugWantOn(
-      enabled: true,
-      battery: battery,
-      charging: charging,
-      target: target,
-      resume: cfg.resumePercent,
-    );
-    if (want == null || want == _plugLastCommand) return;
-    final ok = await client.setRelay(want);
-    if (!ok) {
-      if (!_plugFailed) {
-        _plugFailed = true;
-        await _notify('Charge plug unreachable',
-            'Could not reach the smart plug at ${cfg.host} — charging '
-            'continues normally.');
-      }
-      return;
-    }
-    _plugFailed = false;
-    _plugLastCommand = want;
-    await _notify(
-      want ? 'Charger restored' : 'Charger cut at $target%',
-      want
-          ? 'Battery at $battery% — charger back on.'
-          : 'Battery at $battery% — charger off until ${cfg.resumePercent}%.',
-    );
-  }
 
   /// SMS ids already pushed as notifications (persists, capped): the
   /// same message is never announced twice, across polls or restarts.

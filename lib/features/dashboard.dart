@@ -22,7 +22,6 @@ import '../core/conn_timeline.dart';
 import '../core/diagnostics.dart';
 import '../core/log_store.dart';
 import '../core/monitor_modes.dart';
-import '../core/charge_plug.dart';
 import '../core/platform.dart';
 import '../core/session_recovery.dart' as recovery;
 import '../core/speed_history.dart';
@@ -1005,16 +1004,6 @@ class _DashboardPageState extends State<DashboardPage>
       p.lowBatteryPercent = ms.lowBatteryPercent;
       p.lowBatteryNotify = ms.lowBatteryNotify;
       p.fullBatteryNotify = ms.fullBatteryNotify;
-      p.chargeTargetPercent = ms.chargeTargetPercent;
-      p.chargeTargetNotify = ms.chargeTargetNotify;
-      try {
-        final plug = await ChargePlugConfig.load();
-        p.plugConfig = plug;
-        p.plugClient =
-            plug.enabled && plug.host.isNotEmpty ? ChargePlugClient(plug) : null;
-      } catch (_) {
-        p.plugClient = null;
-      }
       p.chargeTargetPercent = ms.chargeTargetPercent;
       p.chargeTargetNotify = ms.chargeTargetNotify;
       p.lightMode = ms.mode == MonitorMode.travel;
