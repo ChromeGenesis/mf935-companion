@@ -1004,6 +1004,8 @@ class _DashboardPageState extends State<DashboardPage>
       p.lowBatteryPercent = ms.lowBatteryPercent;
       p.lowBatteryNotify = ms.lowBatteryNotify;
       p.fullBatteryNotify = ms.fullBatteryNotify;
+      p.chargeTargetPercent = ms.chargeTargetPercent;
+      p.chargeTargetNotify = ms.chargeTargetNotify;
       p.lightMode = ms.mode == MonitorMode.travel;
       // The usage alert line lives with the Data tab's setting; it
       // must survive a poller restart (monitor-mode switch re-arms it).

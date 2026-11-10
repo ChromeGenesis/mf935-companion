@@ -784,6 +784,15 @@ void main() {
       MonitorSettings.decode('{"lowBatteryPercent":99}').lowBatteryPercent,
       20,
     );
+    expect(const MonitorSettings().chargeTargetPercent, 80);
+    expect(
+      MonitorSettings.decode('{"chargeTargetPercent":85}').chargeTargetPercent,
+      85,
+    );
+    expect(
+      MonitorSettings.decode('{"chargeTargetPercent":10}').chargeTargetPercent,
+      80,
+    );
 
     BatterySample s(int mins, int pct, [bool c = false]) => BatterySample(
       at: DateTime(2026, 1, 1, 12, 0).add(Duration(minutes: mins)),

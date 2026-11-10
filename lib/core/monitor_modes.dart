@@ -31,17 +31,27 @@ Duration monitorInterval(MonitorMode m) => switch (m) {
 };
 
 /// User-facing battery/monitor settings. Persisted; sane defaults.
+///
+/// There is deliberately no "stop charging" switch: the MF935 exposes
+/// battery reads only (`battery_vol_percent`, `battery_charging`) — no
+/// firmware command cuts the charge circuit. The charge target + toast is
+/// the honest version of that feature: the app taps you on the shoulder
+/// at 80% (or wherever you set it) and you pull the plug.
 class MonitorSettings {
   final MonitorMode mode;
   final int lowBatteryPercent;
   final bool lowBatteryNotify;
   final bool fullBatteryNotify;
+  final int chargeTargetPercent;
+  final bool chargeTargetNotify;
 
   const MonitorSettings({
     this.mode = MonitorMode.desk,
     this.lowBatteryPercent = 20,
     this.lowBatteryNotify = true,
     this.fullBatteryNotify = true,
+    this.chargeTargetPercent = 80,
+    this.chargeTargetNotify = true,
   });
 
   Map<String, dynamic> toJson() => {
@@ -49,6 +59,8 @@ class MonitorSettings {
     'lowBatteryPercent': lowBatteryPercent,
     'lowBatteryNotify': lowBatteryNotify,
     'fullBatteryNotify': fullBatteryNotify,
+    'chargeTargetPercent': chargeTargetPercent,
+    'chargeTargetNotify': chargeTargetNotify,
   };
 
   factory MonitorSettings.decode(String? raw) {
@@ -59,12 +71,17 @@ class MonitorSettings {
       if (j is! Map) return d;
       final mode = MonitorMode.values.asNameMap()[j['mode']] ?? d.mode;
       final low = (j['lowBatteryPercent'] as num?)?.toInt();
+      final target = (j['chargeTargetPercent'] as num?)?.toInt();
       return MonitorSettings(
         mode: mode,
         lowBatteryPercent:
             (low == null || low < 5 || low > 50) ? d.lowBatteryPercent : low,
         lowBatteryNotify: (j['lowBatteryNotify'] as bool?) ?? true,
         fullBatteryNotify: (j['fullBatteryNotify'] as bool?) ?? true,
+        chargeTargetPercent: (target == null || target < 50 || target > 100)
+            ? d.chargeTargetPercent
+            : target,
+        chargeTargetNotify: (j['chargeTargetNotify'] as bool?) ?? true,
       );
     } catch (_) {
       return d;

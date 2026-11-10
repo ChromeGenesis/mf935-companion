@@ -42,6 +42,12 @@ class ZtePoller {
   bool fullBatteryNotify = true;
   bool lightMode = false;
 
+  /// Charge target: toast (and escalate) when still charging at/above this
+  /// percent. The modem cannot cut charge itself, so the reminder IS the
+  /// feature. 100 is covered by the full-battery toast instead.
+  int chargeTargetPercent = 80;
+  bool chargeTargetNotify = true;
+
   /// Fires once per unreachable episode (at the same 3-strike
   /// escalation as the toast) so smart-alert engines can record the
   /// outage window. Recovery is visible via the next [onStatus].
@@ -63,6 +69,9 @@ class ZtePoller {
 
   bool _lowBatteryNotified = false;
   bool _fullBatteryNotified = false;
+  bool _targetNotified = false;
+  bool _prolongedTargetNotified = false;
+  DateTime? _targetSince;
   bool _prolongedFullNotified = false;
   DateTime? _fullSince;
   bool _lowDataNotified = false;
@@ -195,6 +204,35 @@ class ZtePoller {
     } else if (!charging) {
       _prolongedFullNotified = false;
       _fullSince = null;
+    }
+
+    // Charge target: the modem cannot stop charging itself, so a prompt
+    // unplug reminder at the target is the battery-preservation feature.
+    // Below 100 only — at 100 the full-battery toast already owns it.
+    final target = chargeTargetPercent;
+    if (chargeTargetNotify &&
+        battery != null &&
+        charging &&
+        target < 100 &&
+        battery >= target) {
+      _targetSince ??= DateTime.now();
+      if (!_targetNotified) {
+        _targetNotified = true;
+        await _notify('Unplug at $target%',
+            'Battery at $battery% and still charging — unplug to hold it '
+            'near $target% and spare the cells.');
+      }
+      final heldMins = DateTime.now().difference(_targetSince!).inMinutes;
+      if (heldMins >= 30 && !_prolongedTargetNotified) {
+        _prolongedTargetNotified = true;
+        await _notify('Still plugged at $target%',
+            'Held at/above $target% for ${heldMins}m while charging — '
+            'unplug; lithium cells age fastest near full.');
+      }
+    } else if (battery == null || !charging || battery < target) {
+      _targetNotified = false;
+      _prolongedTargetNotified = false;
+      _targetSince = null;
     }
 
     // Signal lost / restored.

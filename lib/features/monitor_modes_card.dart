@@ -12,6 +12,7 @@ import '../core/theme.dart';
 import '../core/ui_kit.dart';
 
 const _lowOptions = <int>[10, 15, 20, 25, 30];
+const _targetOptions = <int>[60, 70, 80, 85, 90];
 
 class MonitorModesCard extends StatefulWidget {
   final VoidCallback? onChanged;
@@ -138,6 +139,8 @@ class _MonitorModesCardState extends State<MonitorModesCard> {
                   lowBatteryPercent: s.lowBatteryPercent,
                   lowBatteryNotify: s.lowBatteryNotify,
                   fullBatteryNotify: s.fullBatteryNotify,
+                  chargeTargetPercent: s.chargeTargetPercent,
+                  chargeTargetNotify: s.chargeTargetNotify,
                 ),
               ),
             ),
@@ -215,6 +218,8 @@ class _MonitorModesCardState extends State<MonitorModesCard> {
                       lowBatteryPercent: p,
                       lowBatteryNotify: s.lowBatteryNotify,
                       fullBatteryNotify: s.fullBatteryNotify,
+                      chargeTargetPercent: s.chargeTargetPercent,
+                      chargeTargetNotify: s.chargeTargetNotify,
                     ),
                   ),
                 ),
@@ -230,6 +235,8 @@ class _MonitorModesCardState extends State<MonitorModesCard> {
                   lowBatteryPercent: s.lowBatteryPercent,
                   lowBatteryNotify: v,
                   fullBatteryNotify: s.fullBatteryNotify,
+                  chargeTargetPercent: s.chargeTargetPercent,
+                  chargeTargetNotify: s.chargeTargetNotify,
                 ),
               ),
             ),
@@ -243,6 +250,69 @@ class _MonitorModesCardState extends State<MonitorModesCard> {
                   lowBatteryPercent: s.lowBatteryPercent,
                   lowBatteryNotify: s.lowBatteryNotify,
                   fullBatteryNotify: v,
+                  chargeTargetPercent: s.chargeTargetPercent,
+                  chargeTargetNotify: s.chargeTargetNotify,
+                ),
+              ),
+            ),
+            Row(
+              children: [
+                Expanded(
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Flexible(
+                        child: Text(
+                          'Charge target',
+                          style: TextStyle(
+                            color: c.textSecondary,
+                            fontSize: 12.5,
+                          ),
+                        ),
+                      ),
+                      const ExplainTip(
+                        title: 'Charge target',
+                        body:
+                            'The MiFi cannot stop charging itself — no '
+                            'firmware command cuts the charge circuit. At '
+                            'the target the app toasts "unplug" instead, '
+                            'and escalates if it stays plugged 30+ min. '
+                            '100% is covered by the full-battery toast.',
+                      ),
+                    ],
+                  ),
+                ),
+                PillSwitcher<int>(
+                  options: [
+                    for (final p in _targetOptions)
+                      PillOption(value: p, label: '$p%'),
+                  ],
+                  selected: s.chargeTargetPercent,
+                  onChanged: (p) => _save(
+                    MonitorSettings(
+                      mode: s.mode,
+                      lowBatteryPercent: s.lowBatteryPercent,
+                      lowBatteryNotify: s.lowBatteryNotify,
+                      fullBatteryNotify: s.fullBatteryNotify,
+                      chargeTargetPercent: p,
+                      chargeTargetNotify: s.chargeTargetNotify,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            _toggleRow(
+              c,
+              'Charge-target toast',
+              s.chargeTargetNotify,
+              (v) => _save(
+                MonitorSettings(
+                  mode: s.mode,
+                  lowBatteryPercent: s.lowBatteryPercent,
+                  lowBatteryNotify: s.lowBatteryNotify,
+                  fullBatteryNotify: s.fullBatteryNotify,
+                  chargeTargetPercent: s.chargeTargetPercent,
+                  chargeTargetNotify: v,
                 ),
               ),
             ),
