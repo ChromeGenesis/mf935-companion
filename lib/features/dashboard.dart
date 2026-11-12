@@ -32,6 +32,7 @@ import '../core/usage_history.dart';
 import '../core/data_plan.dart';
 import 'bottom_nav.dart';
 import 'info_tab.dart';
+import 'app_usage_tab.dart';
 import 'settings_tab.dart';
 import 'signal_locator_widgets.dart';
 import '../core/notifications.dart';
@@ -1281,6 +1282,7 @@ class _DashboardPageState extends State<DashboardPage>
       log: _logLine,
       onUnsupported: _markUnsupported,
     ),
+    const AppUsageTab(),
     InfoTab(
       client: _client,
       connected: _connected,

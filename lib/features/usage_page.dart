@@ -17,12 +17,10 @@ import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/data_plan.dart';
-import '../core/platform.dart';
 import '../core/theme.dart';
 import '../core/usage_history.dart';
 import '../core/widgets.dart';
 import '../core/zte_client.dart';
-import 'app_data_usage_card.dart';
 
 class UsagePage extends StatefulWidget {
   final ZteClient client;
@@ -422,14 +420,6 @@ class _UsagePageState extends State<UsagePage> {
                                   builder: (context, alertMb, _) =>
                                       _alertCard(alertMb),
                                 ),
-                                // Per-app breakdown of THIS phone's data —
-                                // Android-only (needs the on-device usage
-                                // API). Sits under the carrier numbers so
-                                // the two can be cross-checked at a glance.
-                                if (!isDesktop) ...[
-                                  const SizedBox(height: 12),
-                                  const AppDataUsageCard(),
-                                ],
                               ],
                             );
                           },

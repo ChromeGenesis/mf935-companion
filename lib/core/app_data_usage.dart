@@ -87,6 +87,28 @@ List<AppNetUsage> mergeAppUsage(
   return out;
 }
 
+/// Human screen time: "45s", "12m", "3h 20m", "2d 4h".
+String formatScreenTime(int ms) {
+  final s = ms ~/ 1000;
+  if (s < 60) return '${s}s';
+  if (s < 3600) return '${s ~/ 60}m';
+  if (s < 86400) {
+    final h = s ~/ 3600;
+    final m = (s % 3600) ~/ 60;
+    return m == 0 ? '${h}h' : '${h}h ${m}m';
+  }
+  return '${s ~/ 86400}d ${(s % 86400) ~/ 3600}h';
+}
+
+/// Search predicate over label + package. Case-insensitive, matches
+/// partial words so "tube" finds the YouTube clients.
+bool matchesQuery(AppNetUsage app, String query) {
+  final q = query.trim().toLowerCase();
+  if (q.isEmpty) return true;
+  return app.label.toLowerCase().contains(q) ||
+      app.packageName.toLowerCase().contains(q);
+}
+/// `com.zhiliaoapp.musically` → "Musically".
 /// Last-resort display name when the store label is unavailable:
 /// `com.zhiliaoapp.musically` → "Musically".
 String fallbackLabel(String package) {
@@ -163,6 +185,26 @@ class AppDataUsageSource {
       } catch (_) {}
     }
     return out;
+  }
+
+  /// Foreground screen time per package (ms) in [start]..[end].
+  /// Same permission as the network query; missing entries mean the
+  /// app never came to the foreground in the window.
+  Future<Map<String, int>> foregroundMs(
+    DateTime start,
+    DateTime end,
+  ) async {
+    try {
+      final agg = await UsageStats.queryAndAggregateUsageStats(start, end);
+      return {
+        for (final e in agg.entries)
+          if (e.value.totalTimeInForegroundMs != null &&
+              e.value.totalTimeInForegroundMs! > 0)
+            e.key: e.value.totalTimeInForegroundMs!,
+      };
+    } catch (_) {
+      return const {};
+    }
   }
 }
 

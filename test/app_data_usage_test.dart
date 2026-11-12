@@ -62,4 +62,29 @@ void main() {
       expect(UsageRange.h24.duration, const Duration(hours: 24));
     });
   });
+
+  group('screen time + search', () {
+    test('formatScreenTime', () {
+      expect(formatScreenTime(45000), '45s');
+      expect(formatScreenTime(12 * 60 * 1000), '12m');
+      expect(formatScreenTime((3 * 3600 + 20 * 60) * 1000), '3h 20m');
+      expect(formatScreenTime(3 * 3600 * 1000), '3h');
+      expect(formatScreenTime((2 * 86400 + 4 * 3600) * 1000), '2d 4h');
+    });
+
+    test('matchesQuery hits label and package, case-insensitive', () {
+      const app = AppNetUsage(
+        packageName: 'com.zhiliaoapp.musically',
+        label: 'TikTok',
+        isSystemApp: false,
+        rxBytes: 1,
+        txBytes: 0,
+      );
+      expect(matchesQuery(app, ''), isTrue);
+      expect(matchesQuery(app, 'tok'), isTrue);
+      expect(matchesQuery(app, 'TIKTOK'), isTrue);
+      expect(matchesQuery(app, 'zhiliao'), isTrue);
+      expect(matchesQuery(app, 'tube'), isFalse);
+    });
+  });
 }
