@@ -1,0 +1,17 @@
+[Unit]
+Description=MiFi Companion per-app PC data usage collector
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/lib/mf935/pc_usage_collector.py
+Restart=always
+RestartSec=5
+Nice=10
+# The collector needs raw packet access to attribute traffic to processes.
+# Keep the service root-only; the output file is world-readable.
+User=root
+
+[Install]
+WantedBy=multi-user.target

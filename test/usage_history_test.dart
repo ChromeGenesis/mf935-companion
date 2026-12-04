@@ -2,8 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:zte_mf935_app/core/advanced.dart';
 import 'package:zte_mf935_app/core/data_plan.dart';
 import 'package:zte_mf935_app/core/theme.dart';
+import 'package:zte_mf935_app/core/ui_kit.dart';
 import 'package:zte_mf935_app/core/usage_history.dart';
 import 'package:zte_mf935_app/core/zte_client.dart';
 import 'package:zte_mf935_app/features/usage_page.dart';
@@ -230,10 +232,278 @@ void main() {
       expect(UsageHistory.monthKey(DateTime(2026, 3, 4)), '2026-03');
     });
 
-    test('counter guard: absent counters are skipped, halves default to 0',
-        () {
+    test('a mid-month counter drop never archives a second month', () {
+      final t0 = DateTime(2026, 11, 1, 8);
+      var h = const UsageHistory.empty().record(100, 60, 40, t0);
+      h = h.record(301300, 180000, 121300, DateTime(2026, 11, 22, 8));
+      // A bad read / manual reset inside November: keep November's peak.
+      final afterDrop = h.record(600, 360, 240, DateTime(2026, 11, 22, 9));
+      expect(identical(afterDrop, h), isTrue);
+      expect(afterDrop.past, isEmpty);
+      expect(afterDrop.current!.usedMb, 301300);
+      // The router counter keeps climbing for the same month.
+      h = afterDrop.record(356600, 210000, 146600, DateTime(2026, 11, 26, 8));
+      expect(h.past, isEmpty);
+      expect(h.current!.id, '2026-11');
+      expect(h.current!.usedMb, 356600);
+      // A REAL month boundary still closes the cycle.
+      h = h.record(1200, 700, 500, DateTime(2026, 12, 1, 8));
+      expect(h.past.single.id, '2026-11');
+      expect(h.past.single.usedMb, 356600);
+      expect(h.current!.id, '2026-12');
+    });
+
+    test('migration drops duplicate live-month archives and keeps one '
+        'record per closed month', () async {
+      SharedPreferences.setMockInitialValues({});
+      final november = cycle(
+        id: '2026-11',
+        usedMb: 312300,
+        startedAt: DateTime(2026, 11, 1),
+        lastAt: DateTime(2026, 11, 23),
+      );
+      final october = cycle(
+        id: '2026-10',
+        usedMb: 297000,
+        startedAt: DateTime(2026, 10, 1),
+        lastAt: DateTime(2026, 10, 31),
+      );
+      final live = cycle(
+        id: '2026-11',
+        usedMb: 356600,
+        startedAt: DateTime(2026, 11, 23),
+        lastAt: DateTime(2026, 11, 26),
+        daily: const {'2026-11-26': 356600.0},
+      );
+      final history = UsageHistory(
+        current: live,
+        past: [
+          november,
+          cycle(
+            id: '2026-11',
+            usedMb: 301300,
+            startedAt: DateTime(2026, 11, 2),
+            lastAt: DateTime(2026, 11, 22),
+          ),
+          october,
+        ],
+      );
+      final fixed = history.consolidateMonths();
+      expect(fixed.past.map((c) => c.id).toList(), ['2026-10']);
+      expect(fixed.past.single.usedMb, 297000);
+      expect(fixed.current!.usedMb, 356600);
+      // The router's counter, not the sum of duplicated archives.
+      expect(
+        fixed.past.fold<double>(0, (a, c) => a + c.usedMb) +
+            fixed.current!.usedMb,
+        653600,
+      );
+      // The pre-migration bytes survive in the safety snapshot.
+      await history.save();
+      await UsageHistory.ensureSafetySnapshot();
+      expect(
+        (await SharedPreferences.getInstance())
+            .getString(UsageHistory.safetyKey),
+        history.encode(),
+      );
+    });
+
+    test('month anchors replace reset-day starts with the calendar month',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      final c = cycle(
+        id: '2026-11',
+        startedAt: DateTime(2026, 11, 23, 9),
+        lastAt: DateTime(2026, 11, 30, 8),
+      );
+      expect(c.atMonthStart().startedAt, DateTime(2026, 11));
+      expect(c.atMonthStart().usedMb, c.usedMb);
+      final h = UsageHistory(
+        current: c,
+        past: [
+          cycle(
+            id: '2026-10',
+            startedAt: DateTime(2026, 10, 31),
+            lastAt: DateTime(2026, 10, 31),
+          ),
+        ],
+      );
+      await h.save();
+      expect(await UsageHistory.ensureMonthAnchors(), isTrue);
+      final loaded = await UsageHistory.load();
+      expect(loaded.current!.startedAt, DateTime(2026, 11));
+      expect(loaded.past.single.startedAt, DateTime(2026, 10));
+      expect(await UsageHistory.ensureMonthAnchors(), isFalse);
+    });
+
+    test('daily series is restored from the safety snapshot', () async {
+      SharedPreferences.setMockInitialValues({});
+      final early = cycle(
+        id: '2026-11',
+        usedMb: 301300,
+        startedAt: DateTime(2026, 11, 1),
+        lastAt: DateTime(2026, 11, 22),
+        daily: const {'2026-11-01': 100.0, '2026-11-22': 301300.0},
+      );
+      final mid = cycle(
+        id: '2026-11',
+        usedMb: 312300,
+        startedAt: DateTime(2026, 11, 22),
+        lastAt: DateTime(2026, 11, 23),
+        daily: const {'2026-11-23': 312300.0},
+        startKnown: true,
+      );
+      await UsageHistory(current: mid, past: [early]).save();
+      await UsageHistory.ensureSafetySnapshot();
+      // The month migration dropped the early duplicate.
+      await UsageHistory(
+        current: cycle(
+          id: '2026-11',
+          usedMb: 398100,
+          startedAt: DateTime(2026, 11, 1),
+          lastAt: DateTime(2026, 11, 30),
+          daily: const {
+            '2026-11-28': 390000.0,
+            '2026-11-30': 398100.0,
+          },
+        ),
+      ).save();
+      expect(await UsageHistory.ensureMonthDaily(), isTrue);
+      final fixed = await UsageHistory.load();
+      expect(fixed.current!.daily['2026-11-01'], 100.0);
+      expect(fixed.current!.daily['2026-11-22'], 301300.0);
+      expect(fixed.current!.daily['2026-11-23'], 312300.0);
+      expect(fixed.current!.daily['2026-11-30'], 398100.0);
+      expect(fixed.current!.usedMb, 398100); // total never changed
+      expect(await UsageHistory.ensureMonthDaily(), isFalse);
+    });
+
+    test('archived cycles collapse to one row per calendar month', () {
+      final nov1 = cycle(
+        id: '2026-11',
+        usedMb: 301300,
+        rxMb: 180000,
+        txMb: 121300,
+        startedAt: DateTime(2026, 11, 1),
+        lastAt: DateTime(2026, 11, 22),
+        daily: const {'2026-11-01': 100.0, '2026-11-22': 301300.0},
+      );
+      final nov2 = cycle(
+        id: '2026-11-r2',
+        usedMb: 312300,
+        rxMb: 187000,
+        txMb: 125300,
+        startedAt: DateTime(2026, 11, 22, 9),
+        lastAt: DateTime(2026, 11, 23),
+        daily: const {'2026-11-22': 600.0, '2026-11-23': 312300.0},
+        startKnown: true,
+      );
+      final oct = cycle(
+        id: '2026-10',
+        usedMb: 297000,
+        startedAt: DateTime(2026, 10, 1),
+        lastAt: DateTime(2026, 10, 31),
+      );
+      final months = UsageHistory.byMonth([nov2, oct, nov1]);
+      expect(months.map((m) => m.label).toList(), ['Oct 2026', 'Nov 2026']);
+      final nov = months.last;
+      expect(nov.usedMb, 613600);
+      expect(nov.rxMb, 367000);
+      expect(nov.txMb, 246600);
+      expect(nov.daily['2026-11-22'], 301900.0);
+      expect(nov.daily['2026-11-23'], 613600.0);
+      // Nothing was rewritten in the stored cycles.
+      expect(nov1.usedMb, 301300);
+      expect(nov2.usedMb, 312300);
+    });
+
+    test('legacy duplicate ids are disambiguated in the view only', () {
+      final a = cycle(
+        id: '2026-11',
+        usedMb: 301300,
+        startedAt: DateTime(2026, 11, 1),
+        lastAt: DateTime(2026, 11, 22),
+      );
+      final b = cycle(
+        id: '2026-11',
+        usedMb: 312300,
+        startedAt: DateTime(2026, 11, 22),
+        lastAt: DateTime(2026, 11, 23),
+      );
+      expect(
+        UsageHistory.labels([b, a]),
+        ['Nov 2026 · Nov 22–23', 'Nov 2026 · Nov 1–22'],
+      );
+      // Nothing was rewritten: both records still carry the same id.
+      final encoded = UsageHistory(current: null, past: [b, a]).encode();
+      expect(
+        UsageHistory.decode(encoded).past.map((c) => c.id).toList(),
+        ['2026-11', '2026-11'],
+      );
+    });
+
+    test('safety snapshot is one-time and byte-for-byte', () async {
+      SharedPreferences.setMockInitialValues({});
+      expect(await UsageHistory.ensureSafetySnapshot(), isFalse);
+      final h = const UsageHistory.empty().record(
+        100,
+        60,
+        40,
+        DateTime(2026, 11, 1),
+      );
+      await h.save();
+      expect(await UsageHistory.ensureSafetySnapshot(), isTrue);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString(UsageHistory.safetyKey), h.encode());
+      // A later edit cannot touch the snapshot.
+      await const UsageHistory.empty().save();
+      expect(await UsageHistory.ensureSafetySnapshot(), isFalse);
+      expect(
+        (await SharedPreferences.getInstance()).getString(UsageHistory.safetyKey),
+        h.encode(),
+      );
+    });
+
+    test('backup includes the usage ledger, snapshot and alert line',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      final h = const UsageHistory.empty().record(
+        100,
+        60,
+        40,
+        DateTime(2026, 11, 1),
+      );
+      await h.save();
+      await UsageHistory.ensureSafetySnapshot();
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setDouble('usage_alert_mb', 4096);
+      final raw = await buildBackup();
+      expect(raw, contains('usage_history_v1'));
+      expect(raw, contains('usage_history_safety_v1'));
+      expect(raw, contains('num:4096.0'));
+
+      SharedPreferences.setMockInitialValues({});
+      final n = await restoreBackup(raw);
+      expect(n, greaterThanOrEqualTo(3));
+      final loaded = await UsageHistory.load();
+      expect(loaded.current!.usedMb, 100);
+      expect(
+        (await SharedPreferences.getInstance()).getDouble('usage_alert_mb'),
+        4096,
+      );
+    });
+
+    test('counter guard: a half-read or garbled counter is skipped', () {
       expect(UsageHistory.parseMonthlyUsage({}), isNull);
       expect(UsageHistory.parseMonthlyUsage({'monthly_rx_bytes': ''}), isNull);
+      expect(UsageHistory.parseMonthlyUsage({'monthly_tx_bytes': '1'}), isNull);
+      expect(
+        UsageHistory.parseMonthlyUsage({
+          'monthly_rx_bytes': '1',
+          'monthly_tx_bytes': 'oops',
+        }),
+        isNull,
+      );
       final s = UsageHistory.parseMonthlyUsage({
         'monthly_rx_bytes': '1048576',
         'monthly_tx_bytes': '2097152',
@@ -241,9 +511,6 @@ void main() {
       expect(s!.$1, 3);
       expect(s.$2, 1);
       expect(s.$3, 2);
-      final half = UsageHistory.parseMonthlyUsage({'monthly_tx_bytes': '1'});
-      expect(half!.$2, 0);
-      expect(half.$3, closeTo(1 / 1048576, 1e-9));
     });
   });
 
@@ -312,7 +579,7 @@ void main() {
         const Size(980, 1400),
       );
       // Hero: big used number + the alert-line fraction.
-      expect(find.text('90 MB'), findsOneWidget);
+      expect(find.text('90 MB'), findsWidgets); // hero + live month row
       expect(find.text('used'), findsOneWidget);
       // Alert-line ring shows the fraction; the pill and the hero
       // overline both show the observed range, not the full month.
@@ -327,7 +594,7 @@ void main() {
       expect(find.text('Oct 1'), findsOneWidget);
       expect(find.text('Oct 31'), findsOneWidget);
       // History rows for both archived months.
-      expect(find.text('PREVIOUS MONTHS'), findsOneWidget);
+      expect(find.text('HISTORY'), findsOneWidget);
       expect(find.text('Sep 2026'), findsOneWidget);
       expect(find.text('Aug 2026'), findsOneWidget);
       expect(find.text('Alert at 40.0 GB'), findsOneWidget);
@@ -339,7 +606,7 @@ void main() {
         page(feed: ValueNotifier<UsageHistory>(seeded)),
         const Size(720, 1280),
       );
-      expect(find.text('90 MB'), findsOneWidget);
+      expect(find.text('90 MB'), findsWidgets); // hero + live month row
       expect(find.text('Aug 2026'), findsOneWidget);
     });
 
@@ -354,8 +621,8 @@ void main() {
       );
       expect(find.text('No usage observed yet'), findsOneWidget);
       // No history section at all when nothing has been archived.
-      expect(find.text('PREVIOUS MONTHS'), findsNothing);
-      expect(find.textContaining('No alert line'), findsOneWidget);
+      expect(find.text('HISTORY'), findsNothing);
+      expect(find.textContaining('Set a usage alert'), findsOneWidget);
     });
 
     testWidgets('alert editor saves a GB line and reports it', (tester) async {
@@ -469,8 +736,9 @@ void main() {
       expect(find.text('left'), findsOneWidget);
       expect(find.text('Top up'), findsNothing);
       expect(find.text('Edit'), findsNothing);
-      // Carrier cross-check is icon + value + age, nothing more.
-      expect(find.textContaining('4.2 GB'), findsOneWidget);
+      // Carrier cross-check is the marker on the plan bar, no extra line.
+      final bars = tester.widgetList<ShareBar>(find.byType(ShareBar));
+      expect(bars.any((b) => b.markerFraction != null), isTrue);
       // Money reads as value left, mirroring the data figure.
       expect(find.textContaining('≈₦986'), findsOneWidget);
       expect(find.textContaining('of ₦1,000'), findsOneWidget);
@@ -542,28 +810,17 @@ void main() {
       expect(find.textContaining('On track'), findsOneWidget);
     });
 
-    testWidgets('hero caption prices the current cycle', (tester) async {
-      final plan = DataPlanState(
-        carrier: 'Airtel',
-        name: 'SmartCash',
-        planName: '6.5 GB',
-        quotaMb: 6.5 * 1024,
-        validityDays: 13,
-        priceNaira: 1000,
-        startedAt: DateTime.now().subtract(const Duration(days: 1)),
-        baselineMb: 0,
-      );
+    testWidgets('hero caption shows the forecast', (tester) async {
       await pump(
         tester,
         page(
           feed: ValueNotifier<UsageHistory>(seeded),
           alertFeed: ValueNotifier<double?>(null),
-          planFeed: ValueNotifier<DataPlanState?>(plan),
         ),
         const Size(980, 1800),
       );
-      // 90 MB at ₦1000 per 6.5 GB lands on ≈₦14 for the cycle so far.
-      expect(find.textContaining('≈₦14 this cycle'), findsOneWidget);
+      // Cost moved to the plan card; the hero carries freshness + pace.
+      expect(find.textContaining('on pace for'), findsOneWidget);
     });
 
     testWidgets('plan + balance + sheets survive realistic data',
@@ -601,12 +858,14 @@ void main() {
         ),
         const Size(980, 1800),
       );
-      // Verdict derives from the measured trend, carrier row cross-checks.
+      // Verdict derives from the measured trend; the carrier cross-check
+      // is the marker on the plan bar, not a second text row.
       expect(find.textContaining('On track'), findsOneWidget);
       expect(find.textContaining('Carrier says'), findsNothing);
-      expect(find.textContaining('4.2 GB'), findsOneWidget);
+      final planBars = tester.widgetList<ShareBar>(find.byType(ShareBar));
+      expect(planBars.any((b) => b.markerFraction != null), isTrue);
       // Bottom sheet opens with spend + months + lifetime estimate.
-      await tester.tap(find.text('All time'));
+      await tester.tap(find.text('ALL TIME'));
       await tester.pumpAndSettle();
       expect(find.text('BY MONTH'), findsOneWidget);
       expect(find.text('Spent on bundles'), findsOneWidget);
@@ -636,7 +895,7 @@ void main() {
         ),
         const Size(980, 1800),
       );
-      await tester.tap(find.text('All time'));
+      await tester.tap(find.text('ALL TIME'));
       await tester.pumpAndSettle();
       expect(
         find.text('Every megabyte this app has seen'),

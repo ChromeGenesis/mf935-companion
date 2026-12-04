@@ -6,19 +6,23 @@ library;
 /// - Android: per-app mobile + Wi-Fi bytes over exact windows (5m–7d or
 ///   custom), with search, hide-system toggle, sort, real icons + labels,
 ///   and foreground screen time. Needs the system Usage-access grant.
-/// - Desktop (Linux): live per-process up/down rates from kernel
-///   counters (`/proc/<pid>/net/dev`), no root for own processes.
-///   Cumulative history needs privileges the app will not ask for, so
-///   the tab says live-only instead of faking totals.
+/// - Desktop (Linux): per-app totals persisted by the `mf935-netmon`
+///   systemd collector (nethogs → JSON). The app only reads the local
+///   snapshot, so it needs no root at runtime. Falls back to a setup
+///   card when the collector has not written anything yet.
 ///
 /// Fully on-device in both cases: nothing leaves the machine.
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 
 import '../core/app_data_usage.dart';
-import '../core/pc_usage.dart';
+import '../core/pc_usage_history.dart';
+import '../core/pc_usage_share.dart';
 import '../core/platform.dart';
 import '../core/theme.dart';
 import '../core/ui_kit.dart';
@@ -28,7 +32,15 @@ enum _Sort { total, down, up }
 class AppUsageTab extends StatefulWidget {
   final AppDataUsageSource source;
 
-  const AppUsageTab({super.key, this.source = const AppDataUsageSource()});
+  /// Mobile only: ask the router which devices are on this Wi-Fi, so a
+  /// PC sharing its usage can be found without typing an IP.
+  final Future<List<({String ip, String name})>> Function()? scanPcHosts;
+
+  const AppUsageTab({
+    super.key,
+    this.source = const AppDataUsageSource(),
+    this.scanPcHosts,
+  });
 
   @override
   State<AppUsageTab> createState() => _AppUsageTabState();
@@ -47,21 +59,37 @@ class _AppUsageTabState extends State<AppUsageTab> {
   List<AppNetUsage> _apps = const [];
   Map<String, List<int>> _icons = const {};
   Map<String, int> _screenMs = const {};
+  /// Icons are expensive to fetch (one platform call each); keep them
+  /// across range switches so the list never flashes back to letter tiles.
+  final Map<String, List<int>> _iconCache = {};
   String? _error;
   final _searchCtrl = TextEditingController();
 
-  // Desktop live state.
-  List<ProcTraffic>? _pcTraffic;
+  // Desktop state: the collector writes a JSON snapshot; the app polls it.
+  PcUsageSnapshot? _pcHistory;
+  int _pcRangeDays = 0; // 0 = today, 7, 30, -1 = all time
   Timer? _pcTimer;
-  List<ProcNetSample> _prev = const [];
+
+  // Desktop: LAN sharing ("Phone access").
+  String? _lanIp;
+
+  // Mobile: a PC found on the same Wi-Fi.
+  PcUsageSnapshot? _remotePc;
+  String? _remoteName;
+  int _source = 0; // 0 = this phone, 1 = remote PC
+  bool _scanningPc = false;
 
   @override
   void initState() {
     super.initState();
     if (isDesktop) {
       _startPcPoll();
+      _loadLanIp();
     } else {
       _check();
+      if (widget.scanPcHosts != null) {
+        unawaited(_findPc(quiet: true));
+      }
     }
   }
 
@@ -149,13 +177,32 @@ class _AppUsageTabState extends State<AppUsageTab> {
     try {
       final (start, end) = _window;
       final rows = await widget.source.queryNetwork(start, end);
-      final packages = {
-        for (final r in rows)
-          if (r.packageName != null) r.packageName!,
-      };
+      // Rank by actual traffic first. The platform returns rows in its
+      // own order, so the old `packages.take(40)` could spend the whole
+      // icon budget on background system apps and leave every visible
+      // row with a letter tile.
+      final totals = <String, int>{};
+      for (final r in rows) {
+        final pkg = r.packageName;
+        if (pkg == null) continue;
+        totals[pkg] = (totals[pkg] ?? 0) +
+            (r.rxTotalBytesValue ?? 0) +
+            (r.txTotalBytesValue ?? 0);
+      }
+      final ranked = totals.entries.where((e) => e.value > 0).toList()
+        ..sort((a, b) => b.value.compareTo(a.value));
+      final packages = ranked.map((e) => e.key).toList();
+      // Labels for everything the list can show; icons for the top 80
+      // (the list caps there) plus anything already cached.
+      final iconsWanted = packages
+          .take(80)
+          .where((p) => !_iconCache.containsKey(p))
+          .toList();
       final results = await Future.wait([
-        widget.source.labelsFor(packages),
-        widget.source.iconsFor(packages.take(40)),
+        widget.source.labelsFor(packages.take(120)),
+        iconsWanted.isEmpty
+            ? Future<Map<String, List<int>>>.value(const {})
+            : widget.source.iconsFor(iconsWanted),
         widget.source.foregroundMs(start, end),
       ]);
       final merged = mergeAppUsage(
@@ -171,10 +218,15 @@ class _AppUsageTabState extends State<AppUsageTab> {
       );
       // The plugin emits a row per installed app, zeros included.
       merged.removeWhere((a) => a.total == 0);
+      _iconCache.addAll(results[1] as Map<String, List<int>>);
       if (!mounted) return;
       setState(() {
         _apps = merged;
-        _icons = results[1] as Map<String, List<int>>;
+        _icons = {
+          for (final a in merged)
+            if (_iconCache[a.packageName] != null)
+              a.packageName: _iconCache[a.packageName]!,
+        };
         _screenMs = results[2] as Map<String, int>;
       });
     } catch (e) {
@@ -187,13 +239,90 @@ class _AppUsageTabState extends State<AppUsageTab> {
   // ---------------------------------------------------------- Desktop ---
 
   void _startPcPoll() {
-    _prev = snapshotAll();
-    _pcTimer = Timer.periodic(const Duration(seconds: 2), (_) {
-      final now = snapshotAll();
-      final diff = diffSnapshots(_prev, now, const Duration(seconds: 2));
-      _prev = now;
-      if (mounted) setState(() => _pcTraffic = diff);
-    });
+    _loadPcHistory();
+    _pcTimer = Timer.periodic(
+      const Duration(seconds: 3),
+      (_) => _loadPcHistory(),
+    );
+  }
+
+  Future<void> _loadPcHistory() async {
+    final snap = await PcUsageSnapshot.load();
+    if (!mounted) return;
+    if (snap != null) {
+      setState(() => _pcHistory = snap);
+    }
+  }
+
+  Future<void> _loadLanIp() async {
+    final ip = await lanIpv4();
+    if (mounted) setState(() => _lanIp = ip);
+  }
+
+  // --------------------------------------------------------- Mobile PC ---
+
+  Future<void> _findPc({bool quiet = false}) async {
+    final scan = widget.scanPcHosts;
+    if (isDesktop || scan == null || _scanningPc) return;
+    setState(() => _scanningPc = true);
+    try {
+      final hosts = await scan();
+      final results = await Future.wait([
+        for (final host in hosts) _probePc(host),
+      ]);
+      for (final found in results) {
+        if (found == null) continue;
+        if (!mounted) return;
+        setState(() {
+          _remotePc = found.snap;
+          _remoteName = found.name;
+          _pcHistory = found.snap;
+          if (!quiet) _source = 1;
+        });
+        return;
+      }
+      if (!quiet && mounted) {
+        setState(() {
+          _remotePc = null;
+          _remoteName = null;
+          _pcHistory = null;
+          _source = 0;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'No PC sharing found. Turn on Phone access in the PC app.',
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _scanningPc = false);
+    }
+  }
+
+  Future<({String ip, String name, PcUsageSnapshot snap})?> _probePc(
+    ({String ip, String name}) host,
+  ) async {
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(milliseconds: 700);
+    try {
+      final req = await client.getUrl(
+        Uri.parse(
+          'http://${host.ip}:$pcUsageSharePort/pc-usage',
+        ),
+      );
+      final res = await req.close().timeout(const Duration(seconds: 2));
+      if (res.statusCode != 200) return null;
+      final raw = await res.transform(utf8.decoder).join();
+      final snap = PcUsageSnapshot.parse(raw);
+      if (snap == null || !snap.hasHistory) return null;
+      return (ip: host.ip, name: host.name, snap: snap);
+    } catch (_) {
+      return null;
+    } finally {
+      client.close(force: true);
+    }
   }
 
   // ------------------------------------------------------------- UI -----
@@ -201,53 +330,105 @@ class _AppUsageTabState extends State<AppUsageTab> {
   @override
   Widget build(BuildContext context) {
     final c = context.zc;
+    if (isDesktop) {
+      return _pcUsageBody(c);
+    }
+    final pcReady = _remotePc != null;
+    final source = pcReady ? _source : 0;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Row(
           children: [
-            const SectionLabel('Data usage'),
+            const SectionLabel('App usage'),
             const Spacer(),
-            if (_busy && !isDesktop)
-              SizedBox(
-                width: 13,
-                height: 13,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2,
-                  valueColor: AlwaysStoppedAnimation<Color>(c.accentText),
+            if (_scanningPc)
+              const Padding(
+                padding: EdgeInsets.all(10),
+                child: SizedBox(
+                  width: 13,
+                  height: 13,
+                  child: CircularProgressIndicator(strokeWidth: 2),
                 ),
               )
-            else if (_granted == true && !isDesktop)
-              InkWell(
-                onTap: _load,
-                borderRadius: BorderRadius.circular(8),
-                child: Padding(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  child: Text(
-                    'Refresh',
-                    style: TextStyle(
-                      color: c.accentText,
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
+            else
+              IconButton(
+                tooltip: 'Find PC on this Wi-Fi',
+                visualDensity: VisualDensity.compact,
+                onPressed: () => _findPc(),
+                icon: Icon(
+                  Icons.lan_outlined,
+                  size: 18,
+                  color: c.accentText,
                 ),
+              ),
+            if (source == 1)
+              IconButton(
+                tooltip: 'Refresh PC usage',
+                visualDensity: VisualDensity.compact,
+                onPressed: () => _findPc(),
+                icon: Icon(Icons.refresh, size: 18, color: c.accentText),
+              )
+            else if (_busy)
+              const Padding(
+                padding: EdgeInsets.all(10),
+                child: SizedBox(
+                  width: 13,
+                  height: 13,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+              )
+            else
+              IconButton(
+                tooltip: 'Refresh app usage',
+                visualDensity: VisualDensity.compact,
+                onPressed: _granted == true ? _load : null,
+                icon: Icon(Icons.refresh, size: 18, color: c.accentText),
               ),
           ],
         ),
-        const SizedBox(height: 8),
-        if (isDesktop)
-          Expanded(child: _pcList(c))
-        else if (_granted != true)
-          GlassCard(
-            padding: const EdgeInsets.all(14),
-            child: _gate(c),
-          )
-        else
-          Expanded(child: _androidBody(c)),
+        if (pcReady) ...[
+          const SizedBox(height: 2),
+          PillSwitcher<int>(
+            expanded: true,
+            selected: source,
+            onChanged: (i) => setState(() => _source = i),
+            options: [
+              const PillOption(
+                value: 0,
+                label: 'This phone',
+                icon: Icons.smartphone,
+              ),
+              PillOption(
+                value: 1,
+                label: _pcLabel(),
+                icon: Icons.laptop_mac,
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+        ] else
+          const SizedBox(height: 8),
+        Expanded(
+          child: source == 1 && _remotePc != null
+              ? _pcUsageBody(c, showHeader: false)
+              : (_granted != true
+                  ? SingleChildScrollView(
+                      child: GlassCard(
+                        padding: const EdgeInsets.all(14),
+                        child: _gate(c),
+                      ),
+                    )
+                  : _androidBody(c)),
+        ),
       ],
     );
+  }
+
+  String _pcLabel() {
+    final name = _remoteName;
+    if (name == null || name.isEmpty) return 'PC';
+    return name.length <= 14 ? name : '${name.substring(0, 13)}…';
   }
 
   Widget _gate(ZteColors c) {
@@ -255,10 +436,8 @@ class _AppUsageTabState extends State<AppUsageTab> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          'See exactly what each app on this phone consumed — over the '
-          'last 5 minutes up to 7 days, or any custom span. Needs the '
-          'system Usage-access toggle (one switch in Settings, granted '
-          'once). Reading is fully on-device: nothing leaves the phone.',
+          'See what each app used on this phone. Allow Usage access once '
+          'in Settings. Nothing leaves the phone.',
           style: TextStyle(color: c.textSecondary, fontSize: 12, height: 1.4),
         ),
         const SizedBox(height: 8),
@@ -344,8 +523,7 @@ class _AppUsageTabState extends State<AppUsageTab> {
           Padding(
             padding: const EdgeInsets.only(top: 4),
             child: Text(
-              'Short windows are approximate: edge buckets are dropped '
-              'while the live one is still open.',
+              'Short windows can miss the last few seconds.',
               style: TextStyle(color: c.textMuted, fontSize: 10.5),
             ),
           ),
@@ -429,77 +607,561 @@ class _AppUsageTabState extends State<AppUsageTab> {
     );
   }
 
-  Widget _pcList(ZteColors c) {
-    final traffic = _pcTraffic;
-    return GlassCard(
-      padding: const EdgeInsets.all(14),
-      child: Column(
+  Widget _pcUsageBody(ZteColors c, {bool showHeader = true}) {
+    final history = _pcHistory;
+    if (history == null) {
+      return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text(
-            'Live per-process rates on this PC — no root, own processes. '
-            'Cumulative history needs privileges this app will not ask for.',
-            style: TextStyle(color: c.textMuted, fontSize: 11.5),
+          if (showHeader) ...[
+            const SectionLabel('PC data usage'),
+            const SizedBox(height: 8),
+          ],
+          if (isDesktop && Platform.isLinux) ...[
+            _shareCard(c),
+            const SizedBox(height: 10),
+          ],
+          GlassCard(
+            padding: const EdgeInsets.all(14),
+            child: _pcSetup(c),
+          ),
+        ],
+      );
+    }
+    final apps = history.ranked(_pcRangeDays)
+        .where((a) => !_isConnectionTuple(a.app))
+        .toList();
+    final total = history.totalBytes(_pcRangeDays);
+    final byApp = <String, ({double rx, double tx})>{};
+    for (final l in history.live) {
+      if (l.rate <= 0 || _isConnectionTuple(l.app)) continue;
+      final prev = byApp[l.app] ?? (rx: 0.0, tx: 0.0);
+      byApp[l.app] = (rx: prev.rx + l.recvKb, tx: prev.tx + l.sentKb);
+    }
+    final live = byApp.entries.toList()
+      ..sort((a, b) {
+        final ar = a.value.rx + a.value.tx;
+        final br = b.value.rx + b.value.tx;
+        return br.compareTo(ar);
+      });
+    final topLive = live.take(3).toList();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (showHeader) ...[
+          Row(
+            children: [
+              const SectionLabel('PC data usage'),
+              const Spacer(),
+              if (history.updated != null)
+                Text(
+                  'updated ${_ago(history.updated!)}',
+                  style: TextStyle(color: c.textMuted, fontSize: 10.5),
+                ),
+            ],
           ),
           const SizedBox(height: 8),
-          if (traffic == null)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 12),
-              child: Text(
-                'Sampling processes…',
-                style: TextStyle(color: c.textMuted, fontSize: 12),
+        ],
+        if (isDesktop && Platform.isLinux) ...[
+          _shareCard(c),
+          const SizedBox(height: 10),
+        ],
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final (days, label) in const [
+              (0, 'Today'),
+              (7, '7 days'),
+              (30, '30 days'),
+              (-1, 'All time'),
+            ])
+              _chip(
+                c,
+                label,
+                _pcRangeDays == days,
+                () => setState(() => _pcRangeDays = days),
               ),
-            )
-          else if (traffic.where((t) => t.rate > 0).isEmpty)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 12),
-              child: Text(
-                'Quiet right now — no process moved data in the window.',
-                style: TextStyle(color: c.textMuted, fontSize: 12),
-              ),
-            )
-          else
-            Expanded(
-              child: ListView(
-                children: [
-                  for (final t
-                      in traffic.where((t) => t.rate > 0).take(25))
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 5),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              procDisplayName(t.name, t.pid),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: c.textPrimary,
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        Expanded(
+          child: GlassCard(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  '${apps.length} app${apps.length == 1 ? '' : 's'} · '
+                  '${_fmt(total)} · ${pcRangeLabel(_pcRangeDays)}',
+                  style: TextStyle(color: c.textMuted, fontSize: 11.5),
+                ),
+                if (topLive.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 14,
+                    runSpacing: 4,
+                    children: [
+                      for (final l in topLive)
+                        Text(
+                          '${_prettyApp(l.key)} ↓${_fmtRate(l.value.rx)} '
+                          '↑${_fmtRate(l.value.tx)}',
+                          style: TextStyle(
+                            color: c.textSecondary,
+                            fontSize: 10.5,
+                            fontFeatures: const [
+                              FontFeature.tabularFigures()
+                            ],
                           ),
-                          Text(
-                            '↓${_fmt(t.rxPerSec.round())}/s '
-                            '↑${_fmt(t.txPerSec.round())}/s',
-                            style: TextStyle(
-                              color: c.textMuted,
-                              fontSize: 10.5,
-                              fontFeatures: const [
-                                FontFeature.tabularFigures()
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
+                        ),
+                    ],
+                  ),
                 ],
-              ),
+                const SizedBox(height: 8),
+                if (apps.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    child: Text(
+                      'No app moved data in ${pcRangeLabel(_pcRangeDays)} yet.',
+                      style: TextStyle(color: c.textMuted, fontSize: 12),
+                    ),
+                  )
+                else
+                  Expanded(
+                    child: ListView.builder(
+                      itemCount: apps.length > 60 ? 60 : apps.length,
+                      itemBuilder: (context, i) => _pcAppRow(c, apps[i]),
+                    ),
+                  ),
+              ],
             ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _shareCard(ZteColors c) {
+    return GlassCard(
+      padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+      child: Row(
+        children: [
+          Icon(Icons.phonelink, size: 18, color: c.accentText),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  'Phone access',
+                  style: TextStyle(
+                    color: c.textPrimary,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                Text(
+                  _lanIp == null
+                      ? 'Your phone can see this usage on the same Wi-Fi.'
+                      : 'Phone: http://$_lanIp:$pcUsageSharePort',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: c.textMuted, fontSize: 10.5),
+                ),
+              ],
+            ),
+          ),
         ],
       ),
     );
+  }
+
+  Widget _pcSetup(ZteColors c) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'Track what each app uses on this PC',
+          style: TextStyle(
+            color: c.textPrimary,
+            fontSize: 13,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          'The collector keeps per-app totals locally. Install it once '
+          'from the repo:',
+          style: TextStyle(color: c.textSecondary, fontSize: 12, height: 1.4),
+        ),
+        const SizedBox(height: 8),
+        SelectableText(
+          'sudo tool/setup_pc_usage.sh',
+          style: TextStyle(
+            color: c.accentText,
+            fontSize: 12,
+            fontFamily: 'monospace',
+          ),
+        ),
+        const SizedBox(height: 10),
+        InkWell(
+          onTap: _loadPcHistory,
+          borderRadius: BorderRadius.circular(9),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            decoration: BoxDecoration(
+              color: c.accent.withAlpha(40),
+              borderRadius: BorderRadius.circular(9),
+              border: Border.all(color: c.accent.withAlpha(110)),
+            ),
+            child: Text(
+              'Check again',
+              style: TextStyle(
+                color: c.accentText,
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  static final _connectionTuple = RegExp(
+    r'^\d{1,3}(?:\.\d{1,3}){3}:\d+-\d{1,3}(?:\.\d{1,3}){3}:\d+$',
+  );
+
+  bool _isConnectionTuple(String name) =>
+      _connectionTuple.hasMatch(name.trim());
+
+  Widget _pcAppIcon(ZteColors c, String name) {
+    final asset = _pcIconAsset(name);
+    if (asset != null) {
+      if (asset == 'chrome' || asset == 't3' || asset == 'firmware') {
+        return Container(
+          width: 30,
+          height: 30,
+          padding: const EdgeInsets.all(4),
+          decoration: BoxDecoration(
+            color: c.chip,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: c.borderSubtle),
+          ),
+          child: Image.asset(
+            'assets/app_icons/$asset.png',
+            fit: BoxFit.contain,
+          ),
+        );
+      }
+      return Container(
+        width: 30,
+        height: 30,
+        padding: const EdgeInsets.all(6),
+        decoration: BoxDecoration(
+          color: c.chip,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: c.borderSubtle),
+        ),
+        child: SvgPicture.asset(
+          'assets/app_icons/$asset.svg',
+          fit: BoxFit.contain,
+          colorFilter: _pcIconTint(name)
+              ? ColorFilter.mode(c.textPrimary, BlendMode.srcIn)
+              : null,
+        ),
+      );
+    }
+    final icon = _pcFallbackIcon(name);
+    if (icon != null) {
+      return Container(
+        width: 30,
+        height: 30,
+        decoration: BoxDecoration(
+          color: c.chip,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: c.borderSubtle),
+        ),
+        child: Icon(icon, size: 15, color: c.textSecondary),
+      );
+    }
+    final label = _prettyApp(name);
+    return Container(
+      width: 30,
+      height: 30,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: c.chip,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Text(
+        label.isEmpty ? '?' : label[0].toUpperCase(),
+        style: TextStyle(
+          color: c.textMuted,
+          fontSize: 14,
+          fontWeight: FontWeight.w700,
+        ),
+      ),
+    );
+  }
+
+  /// Process-name prefixes → bundled icon slug. Order matters for
+  /// overlaps (obsidian before obs, vscode before code).
+  static const _pcIconPrefixes = <String, String>{
+    'chrome': 'chrome',
+    'chromium': 'chromium',
+    'browse': 'chrome',
+    'firefox': 'firefox',
+    'brave': 'brave',
+    'git': 'git',
+    'node': 'node',
+    'npm': 'npm',
+    'dart': 'dart',
+    'curl': 'curl',
+    'adb': 'android',
+    'opencode': 'opencode',
+    't3': 't3',
+    'claude': 'claude',
+    'snap': 'snap',
+    'tailscale': 'tailscale',
+    'cli': 'bash',
+    'bash': 'bash',
+    'vscode': 'vscode',
+    'code': 'vscode',
+    'neovim': 'neovim',
+    'nvim': 'neovim',
+    'next': 'next',
+    'vim': 'vim',
+    'cursor': 'cursor',
+    'zed': 'zed',
+    'python': 'python',
+    'java': 'java',
+    'docker': 'docker',
+    'containerd': 'docker',
+    'go': 'go',
+    'rust': 'rust',
+    'cargo': 'rust',
+    'discord': 'discord',
+    'slack': 'slack',
+    'telegram': 'telegram',
+    'spotify': 'spotify',
+    'steam': 'steam',
+    'obsidian': 'obsidian',
+    'obs': 'obs',
+    'gimp': 'gimp',
+    'gnome': 'gnome',
+    'blender': 'blender',
+    'figma': 'figma',
+    'notion': 'notion',
+    'zoom': 'zoom',
+    'signal': 'signal',
+    'whatsapp': 'whatsapp',
+    'vlc': 'vlc',
+    'thunderbird': 'thunderbird',
+    'libreoffice': 'libreoffice',
+    'soffice': 'libreoffice',
+    'inkscape': 'inkscape',
+    'androidstudio': 'androidstudio',
+    'android-studio': 'androidstudio',
+    'studio': 'androidstudio',
+    'bun': 'bun',
+    'deno': 'deno',
+    'pnpm': 'pnpm',
+    'yarn': 'yarn',
+    'flutter': 'flutter',
+  };
+
+  String? _pcIconAsset(String name) {
+    final n = name.toLowerCase();
+    if (n == 'gh' || n.startsWith('gh ')) return 'github';
+    if (n.contains('fwupd')) return 'firmware';
+    if (n.contains('chrome')) return 'chrome';
+    if (n.contains('chromium')) return 'chromium';
+    for (final e in _pcIconPrefixes.entries) {
+      if (n.startsWith(e.key)) return e.value;
+    }
+    return null;
+  }
+
+  /// Monochrome marks get tinted to the theme; full-color brand marks
+  /// keep their own fills.
+  static const _pcTintAssets = <String>{
+    'opencode',
+    'curl',
+    'github',
+    'bash',
+    'tailscale',
+    'notion',
+    'deno',
+    'bun',
+    'yarn',
+    'rust',
+    'cursor',
+    'zed',
+    'inkscape',
+    'next',
+    'gnome',
+  };
+
+  bool _pcIconTint(String name) {
+    final asset = _pcIconAsset(name);
+    return asset != null && _pcTintAssets.contains(asset);
+  }
+
+  IconData? _pcFallbackIcon(String name) {
+    final n = name.toLowerCase();
+    if (n.startsWith('https')) return Icons.lock_outline;
+    if (n.startsWith('http')) return Icons.public;
+    if (n.contains('unknown')) return Icons.lan_outlined;
+    if (n.contains('code') || n.contains('deepai')) return Icons.code;
+    return null;
+  }
+
+  Widget _pcAppRow(ZteColors c, PcAppUsage app) {
+    final (rx, tx) = app.splitForDays(_pcRangeDays);
+    final total = app.bytesForDays(_pcRangeDays);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 5),
+      child: Row(
+        children: [
+          _pcAppIcon(c, app.app),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  _prettyApp(app.app),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: c.textPrimary,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                Text(
+                  '↓ ${_fmt(rx)} · ↑ ${_fmt(tx)}'
+                  '${app.lastSeen != null ? ' · ${_ago(app.lastSeen!)}' : ''}',
+                  style: TextStyle(
+                    color: c.textMuted,
+                    fontSize: 10.5,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 10),
+          Text(
+            _fmt(total),
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              color: c.accentText,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  static const _pcPrettyPrefixes = <String, String>{
+    'chrome': 'Chrome',
+    'chromium': 'Chromium',
+    'browse': 'Browse',
+    'firefox': 'Firefox',
+    'brave': 'Brave',
+    'git': 'Git',
+    'node': 'Node.js',
+    'npm': 'npm',
+    'dart': 'Dart',
+    'curl': 'curl',
+    'adb': 'ADB',
+    'opencode': 'OpenCode',
+    't3': 'T3',
+    'claude': 'Claude',
+    'snap': 'Snap',
+    'tailscale': 'Tailscale',
+    'cli': 'CLI',
+    'bash': 'Bash',
+    'vscode': 'VS Code',
+    'code': 'VS Code',
+    'neovim': 'Neovim',
+    'nvim': 'Neovim',
+    'next': 'Next.js',
+    'vim': 'Vim',
+    'cursor': 'Cursor',
+    'zed': 'Zed',
+    'python': 'Python',
+    'java': 'Java',
+    'docker': 'Docker',
+    'containerd': 'Docker',
+    'go': 'Go',
+    'rust': 'Rust',
+    'cargo': 'Rust',
+    'discord': 'Discord',
+    'slack': 'Slack',
+    'telegram': 'Telegram',
+    'spotify': 'Spotify',
+    'steam': 'Steam',
+    'obsidian': 'Obsidian',
+    'obs': 'OBS',
+    'gimp': 'GIMP',
+    'gnome': 'GNOME',
+    'blender': 'Blender',
+    'figma': 'Figma',
+    'notion': 'Notion',
+    'zoom': 'Zoom',
+    'signal': 'Signal',
+    'whatsapp': 'WhatsApp',
+    'vlc': 'VLC',
+    'thunderbird': 'Thunderbird',
+    'libreoffice': 'LibreOffice',
+    'soffice': 'LibreOffice',
+    'inkscape': 'Inkscape',
+    'androidstudio': 'Android Studio',
+    'android-studio': 'Android Studio',
+    'studio': 'Android Studio',
+    'bun': 'Bun',
+    'deno': 'Deno',
+    'pnpm': 'pnpm',
+    'yarn': 'Yarn',
+    'flutter': 'Flutter',
+  };
+
+  String _prettyApp(String name) {
+    if (name.isEmpty) return 'Unknown';
+    final n = name.toLowerCase();
+    if (n == 'gh' || n.startsWith('gh ')) return 'GitHub';
+    if (n.contains('fwupd')) return 'Firmware updater';
+    if (n.contains('chrome')) return 'Chrome';
+    if (n.contains('chromium')) return 'Chromium';
+    if (n.startsWith('https')) return 'HTTPS';
+    if (n.startsWith('http')) return 'HTTP';
+    if (n.contains('unknown')) return 'Unknown TCP';
+    for (final e in _pcPrettyPrefixes.entries) {
+      if (n.startsWith(e.key)) return e.value;
+    }
+    final base = name.replaceAll(RegExp(r'\.(exe|bin)$'), '');
+    if (base.isEmpty) return 'Unknown';
+    return base[0].toUpperCase() + base.substring(1);
+  }
+
+  String _fmtRate(double kbPerSec) {
+    final mb = kbPerSec / 1024;
+    if (mb >= 1) return '${mb.toStringAsFixed(1)} MB/s';
+    return '${kbPerSec.toStringAsFixed(0)} KB/s';
+  }
+
+  String _ago(DateTime t) {
+    final d = DateTime.now().difference(t);
+    if (d.inSeconds < 60) return 'just now';
+    if (d.inMinutes < 60) return '${d.inMinutes}m ago';
+    if (d.inHours < 24) return '${d.inHours}h ago';
+    return '${d.inDays}d ago';
   }
 
   Widget _chip(
@@ -545,41 +1207,45 @@ class _AppUsageTabState extends State<AppUsageTab> {
     );
   }
 
-  Widget _appRow(ZteColors c, AppNetUsage app) {
+  Widget _appIcon(ZteColors c, AppNetUsage app) {
+    final fallback = Container(
+      width: 30,
+      height: 30,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: c.chip,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Text(
+        app.label.isEmpty ? '?' : app.label[0].toUpperCase(),
+        style: TextStyle(
+          color: c.textMuted,
+          fontSize: 14,
+          fontWeight: FontWeight.w700,
+        ),
+      ),
+    );
     final icon = _icons[app.packageName];
+    if (icon == null) return fallback;
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(8),
+      child: Image.memory(
+        Uint8List.fromList(icon),
+        width: 30,
+        height: 30,
+        fit: BoxFit.cover,
+        errorBuilder: (_, _, _) => fallback,
+      ),
+    );
+  }
+
+  Widget _appRow(ZteColors c, AppNetUsage app) {
     final screen = _screenMs[app.packageName];
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 5),
       child: Row(
         children: [
-          if (icon != null)
-            ClipRRect(
-              borderRadius: BorderRadius.circular(8),
-              child: Image.memory(
-                Uint8List.fromList(icon),
-                width: 30,
-                height: 30,
-                errorBuilder: (_, _, _) => const SizedBox.shrink(),
-              ),
-            )
-          else
-            Container(
-              width: 30,
-              height: 30,
-              alignment: Alignment.center,
-              decoration: BoxDecoration(
-                color: c.chip,
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: Text(
-                app.label.isEmpty ? '?' : app.label[0].toUpperCase(),
-                style: TextStyle(
-                  color: c.textMuted,
-                  fontSize: 14,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ),
+          _appIcon(c, app),
           const SizedBox(width: 10),
           Expanded(
             child: Column(

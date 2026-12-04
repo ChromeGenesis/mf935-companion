@@ -16,11 +16,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../core/advanced.dart';
 import '../core/data_plan.dart';
 import '../core/theme.dart';
 import '../core/usage_history.dart';
 import '../core/widgets.dart';
 import '../core/zte_client.dart';
+import 'app_usage_tab.dart';
+import 'usage_sheets.dart';
 
 class UsagePage extends StatefulWidget {
   final ZteClient client;
@@ -45,6 +48,14 @@ class UsagePage extends StatefulWidget {
   final VoidCallback onClearHistory;
   final void Function(String) log;
 
+  /// Mobile: asks the router for the devices on this Wi-Fi so the app
+  /// can find a PC sharing its usage. Null on desktop.
+  final Future<List<({String ip, String name})>> Function()? scanPcHosts;
+
+  /// When true, renders as embeddable tab content (no Scaffold/AppBar/
+  /// AmbientBackground/SafeArea chrome). Used inside the combined Usage tab.
+  final bool embedded;
+
   const UsagePage({
     super.key,
     required this.client,
@@ -58,6 +69,8 @@ class UsagePage extends StatefulWidget {
     required this.onSample,
     required this.onClearHistory,
     required this.log,
+    this.scanPcHosts,
+    this.embedded = false,
   });
 
   @override
@@ -66,6 +79,8 @@ class UsagePage extends StatefulWidget {
 
 class _UsagePageState extends State<UsagePage> {
   bool _busy = false;
+  // 0 = data-plan view, 1 = per-app usage view
+  int _subTab = 0;
 
   /// Nigeria's carriers today, with room for whatever comes next via
   /// the "Other" slot in the plan setup sheet.
@@ -118,84 +133,32 @@ class _UsagePageState extends State<UsagePage> {
     }
   }
 
+  /// Copy a complete plaintext backup (now including the usage ledger)
+  /// so the current history can be saved off-device before anything else.
+  Future<void> _backup() async {
+    try {
+      final raw = await buildBackup();
+      await Clipboard.setData(ClipboardData(text: raw));
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Backup copied — save it somewhere safe')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Backup failed: $e')),
+      );
+    }
+  }
+
   Future<void> _pickCycle(List<CycleUsage> past) async {
-    final c = context.zc;
-    final live = widget.usageFeed.value.current;
-    final entries = <(int, CycleUsage, bool)>[
-      if (live != null) (0, live, true),
-      for (var i = 0; i < past.length; i++) (i + 1, past[i], false),
-    ];
-    final picked = await showGlassModal<int>(
+    final picked = await showCyclePicker(
       context,
-      icon: Icons.event_outlined,
-      title: 'Cycle',
-      body: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          for (var i = 0; i < entries.length; i++) ...[
-            if (i > 0) const SizedBox(height: 8),
-            GestureDetector(
-              onTap: () => Navigator.of(context).pop(entries[i].$1),
-              child: Container(
-                width: double.infinity,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 10,
-                ),
-                decoration: BoxDecoration(
-                  color: _selected == entries[i].$1
-                      ? c.accent.withAlpha(36)
-                      : c.chip,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(
-                    color: _selected == entries[i].$1
-                        ? c.accent.withAlpha(110)
-                        : c.borderSubtle,
-                  ),
-                ),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            '${shortDate(entries[i].$2.startedAt)} to '
-                            '${shortDate(entries[i].$2.lastAt)}',
-                            style: TextStyle(
-                              color: _selected == entries[i].$1
-                                  ? c.accentText
-                                  : c.textPrimary,
-                              fontSize: 13.5,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                          Text(
-                            entries[i].$3
-                                ? 'current cycle · live'
-                                : '${entries[i].$2.label} · ended '
-                                    '${shortDate(entries[i].$2.lastAt)}',
-                            style: TextStyle(
-                              color: c.textMuted,
-                              fontSize: 11.5,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    if (_selected == entries[i].$1)
-                      Icon(Icons.check_circle, size: 18, color: c.accentText),
-                  ],
-                ),
-              ),
-            ),
-          ],
-        ],
-      ),
+      live: widget.usageFeed.value.current,
+      past: past,
+      selected: _selected,
     );
-    if (picked == null) return;
+    if (picked == null || !mounted) return;
     setState(() => _selected = picked);
   }
 
@@ -303,9 +266,149 @@ class _UsagePageState extends State<UsagePage> {
     widget.onAlertChanged(res.mb);
   }
 
+  Widget _buildContent(ZteColors c) {
+    return ValueListenableBuilder<UsageHistory>(
+      valueListenable: widget.usageFeed,
+      builder: (context, usage, _) {
+        // One row per calendar month. The router's
+        // counter for the live month IS that month's
+        // usage, so it belongs in the list too — the
+        // list reads Oct, Nov, Dec, not duplicate
+        // counter-reset windows.
+        final past = UsageHistory.byMonth(usage.past);
+        final live = usage.current;
+        final monthList = <CycleUsage>[...past];
+        var liveRow = -1;
+        if (live != null) {
+          final key = UsageHistory.monthKey(
+            live.startedAt,
+          );
+          final existing = monthList.indexWhere(
+            (m) => m.id == key,
+          );
+          if (existing >= 0) {
+            monthList[existing] = live;
+            liveRow = existing;
+          } else {
+            monthList.add(live);
+            liveRow = monthList.length - 1;
+          }
+        }
+        if (_selected > past.length) {
+          // History was cleared under us: snap home.
+          _selected = 0;
+        }
+        final view = _selected == 0 ? live : past[_selected - 1];
+        // Per-card listeners: a balance or alert tick only
+        // rebuilds the cards that read it. The whole
+        // page used to rebuild on every feed change,
+        // re-running the chart parse + history rows
+        // for a single alert-line tap.
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (widget.embedded) ...[
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Modem data usage',
+                      style: TextStyle(
+                        color: c.textMuted,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Back up usage data',
+                    onPressed: _backup,
+                    icon: Icon(
+                      Icons.backup_outlined,
+                      size: 18,
+                      color: c.accentText,
+                    ),
+                    visualDensity: VisualDensity.compact,
+                  ),
+                  IconButton(
+                    tooltip: 'Refresh',
+                    onPressed: _busy ? null : _refresh,
+                    icon: Icon(Icons.refresh, size: 18, color: c.accentText),
+                    visualDensity: VisualDensity.compact,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+            ],
+            if (past.isNotEmpty || live != null) _cyclePill(live, past),
+            const SizedBox(height: 10),
+            ValueListenableBuilder<double?>(
+              valueListenable: widget.alertFeed,
+              builder: (context, alertMb, _) => _heroCard(view, alertMb),
+            ),
+            const SizedBox(height: 12),
+            ValueListenableBuilder<DataPlanState?>(
+              valueListenable: widget.planFeed,
+              builder: (context, plan, _) => ValueListenableBuilder<DataBalance?>(
+                valueListenable: widget.balanceFeed,
+                builder: (context, balance, _) => _planCard(plan, usage, balance),
+              ),
+            ),
+            const SizedBox(height: 12),
+            _chartCard(view),
+            const SizedBox(height: 12),
+            ValueListenableBuilder<DataPlanState?>(
+              valueListenable: widget.planFeed,
+              builder: (context, plan, _) => Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (past.isNotEmpty || live != null) ...[
+                    _allTimeEntry(usage, plan),
+                    const SizedBox(height: 12),
+                  ],
+                  if (monthList.isNotEmpty) ...[
+                    _historyCard(monthList, liveRow),
+                    const SizedBox(height: 12),
+                  ],
+                ],
+              ),
+            ),
+            ValueListenableBuilder<double?>(
+              valueListenable: widget.alertFeed,
+              builder: (context, alertMb, _) => _alertCard(alertMb),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = context.zc;
+    final scroll = CustomScrollView(
+      physics: const BouncingScrollPhysics(),
+      slivers: [
+        SliverPadding(
+          padding: EdgeInsets.fromLTRB(12, widget.embedded ? 0 : 8, 12, 28),
+          sliver: SliverList.list(
+            children: [_buildContent(c)],
+          ),
+        ),
+      ],
+    );
+
+    final refreshed = RefreshIndicator(
+      color: c.accentText,
+      backgroundColor: c.surfaceLifted,
+      onRefresh: _refresh,
+      child: scroll,
+    );
+
+    if (widget.embedded) return refreshed;
+
     return Scaffold(
       backgroundColor: c.scaffold,
       body: AnnotatedRegion<SystemUiOverlayStyle>(
@@ -313,122 +416,84 @@ class _UsagePageState extends State<UsagePage> {
         child: AmbientBackground(
           child: SafeArea(
             bottom: false,
-            child: RefreshIndicator(
-              color: c.accentText,
-              backgroundColor: c.surfaceLifted,
-              onRefresh: _refresh,
-              child: CustomScrollView(
-                physics: const BouncingScrollPhysics(),
-                slivers: [
-                  SliverAppBar(
-                    systemOverlayStyle: ZSystemUI.overlay(context),
-                    backgroundColor: Colors.transparent,
-                    surfaceTintColor: Colors.transparent,
-                    elevation: 0,
-                    scrolledUnderElevation: 0,
-                    pinned: true,
-                    title: Text(
-                      'Data usage',
-                      style: TextStyle(
-                        color: c.textPrimary,
-                        fontSize: 17,
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                    actions: [
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                // Header
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(4, 4, 8, 0),
+                  child: Row(
+                    children: [
                       IconButton(
-                        tooltip: 'Refresh',
-                        onPressed: _busy ? null : _refresh,
-                        icon: Icon(Icons.refresh, color: c.accentText),
+                        tooltip: 'Back',
+                        onPressed: () => Navigator.of(context).maybePop(),
+                        icon: Icon(Icons.arrow_back, color: c.textPrimary),
                       ),
-                      const SizedBox(width: 4),
-                    ],
-                  ),
-                  SliverPadding(
-                    padding: const EdgeInsets.fromLTRB(12, 8, 12, 28),
-                    sliver: SliverList.list(
-                      children: [
-                        ValueListenableBuilder<UsageHistory>(
-                          valueListenable: widget.usageFeed,
-                          builder: (context, usage, _) {
-                            final past = usage.past;
-                            if (_selected > past.length) {
-                              // History was cleared under us: snap home.
-                              _selected = 0;
-                            }
-                            final live = usage.current;
-                            final view = _selected == 0
-                                ? live
-                                : past[_selected - 1];
-                            // Per-card listeners: a balance or alert tick only
-                            // rebuilds the cards that read it. The whole
-                            // page used to rebuild on every feed change,
-                            // re-running the chart parse + history rows
-                            // for a single alert-line tap.
-                            return Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                if (past.isNotEmpty || live != null)
-                                  _cyclePill(live, past),
-                                const SizedBox(height: 10),
-                                ValueListenableBuilder<double?>(
-                                  valueListenable: widget.alertFeed,
-                                  builder: (context, alertMb, _) =>
-                                      ValueListenableBuilder<DataPlanState?>(
-                                    valueListenable: widget.planFeed,
-                                    builder: (context, plan, _) =>
-                                        _heroCard(view, alertMb, plan),
-                                  ),
-                                ),
-                                const SizedBox(height: 12),
-                                ValueListenableBuilder<DataPlanState?>(
-                                  valueListenable: widget.planFeed,
-                                  builder: (context, plan, _) =>
-                                      ValueListenableBuilder<DataBalance?>(
-                                    valueListenable: widget.balanceFeed,
-                                    builder: (context, balance, _) =>
-                                        _planCard(plan, usage, balance),
-                                  ),
-                                ),
-                                const SizedBox(height: 12),
-                                _chartCard(view),
-                                const SizedBox(height: 12),
-                                ValueListenableBuilder<DataPlanState?>(
-                                  valueListenable: widget.planFeed,
-                                  builder: (context, plan, _) => Column(
-                                    mainAxisSize: MainAxisSize.min,
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      if (past.isNotEmpty ||
-                                          live != null) ...[
-                                        _allTimeEntry(usage, plan),
-                                        const SizedBox(height: 12),
-                                      ],
-                                      if (past.isNotEmpty) ...[
-                                        const SectionLabel(
-                                            'Previous months'),
-                                        _historyCard(past),
-                                        const SizedBox(height: 12),
-                                      ],
-                                    ],
-                                  ),
-                                ),
-                                ValueListenableBuilder<double?>(
-                                  valueListenable: widget.alertFeed,
-                                  builder: (context, alertMb, _) =>
-                                      _alertCard(alertMb),
-                                ),
-                              ],
-                            );
-                          },
+                      Expanded(
+                        child: Text(
+                          'Data usage',
+                          style: TextStyle(
+                            color: c.textPrimary,
+                            fontSize: 17,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                      if (_subTab == 0) ...[
+                        IconButton(
+                          tooltip: 'Back up usage data',
+                          onPressed: _backup,
+                          icon: Icon(
+                            Icons.backup_outlined,
+                            color: c.accentText,
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: 'Refresh',
+                          onPressed: _busy ? null : _refresh,
+                          icon: Icon(Icons.refresh, color: c.accentText),
                         ),
                       ],
-                    ),
+                    ],
                   ),
-                ],
-              ),
+                ),
+                // Segment switcher: the two usage views the user asked
+                // for — data usage first (default), app usage second.
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+                  child: PillSwitcher<int>(
+                    expanded: true,
+                    selected: _subTab,
+                    onChanged: (i) => setState(() => _subTab = i),
+                    options: const [
+                      PillOption(
+                        value: 0,
+                        label: 'Data usage',
+                        icon: Icons.router_outlined,
+                      ),
+                      PillOption(
+                        value: 1,
+                        label: 'App usage',
+                        icon: Icons.apps_rounded,
+                      ),
+                    ],
+                  ),
+                ),
+                Expanded(
+                  child: IndexedStack(
+                    index: _subTab.clamp(0, 1),
+                    children: [
+                      refreshed,
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        child: AppUsageTab(
+                          scanPcHosts: widget.scanPcHosts,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
             ),
           ),
         ),
@@ -498,7 +563,7 @@ class _UsagePageState extends State<UsagePage> {
 
   // ── Hero: the screenshot card ─────────────────────────────────────
 
-  Widget _heroCard(CycleUsage? view, double? alertMb, DataPlanState? plan) {
+  Widget _heroCard(CycleUsage? view, double? alertMb) {
     final c = context.zc;
     if (view == null) {
       return GlassCard(
@@ -521,11 +586,8 @@ class _UsagePageState extends State<UsagePage> {
     final range = _rangeLabel(view.startedAt, view.lastAt);
 
     // One muted caption: freshness for the live cycle, day count for
-    // archives, the end-of-month projection once two days are in, and
-    // the month's estimated cost whenever a plan prices it.
-    final monthSpend = plan?.priceNaira != null && plan!.quotaMb > 0
-        ? view.usedMb / plan.quotaMb * plan.priceNaira!
-        : null;
+    // archives, and the end-of-month projection once two days are in.
+    // Cost lives on the plan card, not here — one number per card.
     final caption = StringBuffer();
     if (isLive) {
       final ago = ZteClient.timeAgo(view.lastAt);
@@ -540,11 +602,6 @@ class _UsagePageState extends State<UsagePage> {
     if (isLive && view.hasTrend) {
       caption.write(
         ' · on pace for ${ZteClient.formatDataVolume(view.projectedMb())}',
-      );
-    }
-    if (monthSpend != null) {
-      caption.write(
-        ' · ≈${formatNaira(monthSpend)}${isLive ? ' this cycle' : ''}',
       );
     }
 
@@ -758,15 +815,11 @@ class _UsagePageState extends State<UsagePage> {
       if (points.isNotEmpty && d.isBefore(points.first.$1)) continue;
       points.add((d, view.daily[k] ?? 0));
     }
-    if (points.isEmpty) return const SizedBox.shrink();
     final isLive = _selected == 0;
     // The x-domain is the billing window, not the sampled days, so the
-    // curve sits proportionally in its month from day one, One UI
-    // style. The live cycle also gets a dashed month-end projection.
+    // curve sits proportionally in its month from day one.
     final domainStart = isLive ? monthStart(view.startedAt) : view.startedAt;
     final domainEnd = isLive ? monthEnd(view.startedAt) : view.lastAt;
-    // A few evenly spaced ticks: more context than start/end alone,
-    // still quiet at a glance.
     final span = domainEnd.difference(domainStart).inDays;
     final tickOffsets = <int>{
       0,
@@ -774,63 +827,116 @@ class _UsagePageState extends State<UsagePage> {
       (2 * span / 3).round(),
       span < 1 ? 1 : span,
     }.toList()..sort();
-    return GlassCard(
-      padding: const EdgeInsets.fromLTRB(14, 14, 8, 10),
+    final projected = isLive && view.hasTrend ? view.projectedMb() : null;
+    final hasLine = points.length >= 2;
+    final shownMb = projected ?? view.usedMb;
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(4, 14, 4, 8),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (isLive)
-            Padding(
-              padding: const EdgeInsets.only(right: 6, bottom: 8),
-              child: Row(
+          Row(
+            children: [
+              Icon(Icons.show_chart, size: 14, color: c.textMuted),
+              const SizedBox(width: 6),
+              Text(
+                'Usage trend',
+                style: TextStyle(
+                  color: c.textSecondary,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const Spacer(),
+              // Always two lines: FORECAST/TOTAL + value. Keeps the
+              // card the same height when switching cycles.
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(Icons.auto_graph, size: 13, color: c.textMuted),
-                  const SizedBox(width: 5),
                   Text(
-                    'Forecast',
-                    style: TextStyle(color: c.textMuted, fontSize: 11),
-                  ),
-                  const Spacer(),
-                  Text(
-                    view.hasTrend
-                        ? ZteClient.formatDataVolume(view.projectedMb())
-                        : 'one more day',
+                    projected != null ? 'FORECAST' : 'TOTAL',
                     style: TextStyle(
-                      color: view.hasTrend ? c.accentText : c.textMuted,
-                      fontSize: 11.5,
-                      fontWeight: view.hasTrend
-                          ? FontWeight.w700
-                          : FontWeight.w500,
+                      color: c.textMuted,
+                      fontSize: 9,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 1.2,
+                    ),
+                  ),
+                  Text(
+                    ZteClient.formatDataVolume(shownMb),
+                    style: TextStyle(
+                      color: projected != null
+                          ? c.accentText
+                          : c.textPrimary,
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w800,
                       fontFeatures: const [FontFeature.tabularFigures()],
                     ),
                   ),
                 ],
               ),
-            ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Row(
+            children: [
+              _legend(c, c.accent, 'actual'),
+              if (projected != null) ...[
+                const SizedBox(width: 12),
+                _legendDash(c, 'forecast'),
+              ],
+            ],
+          ),
+          const SizedBox(height: 8),
+          // Fixed 190px plot for every cycle. A two-day month used to
+          // replace this with a short row, which made the whole page
+          // jump when selecting it. The empty state lives inside the
+          // same box now.
           SizedBox(
             width: double.infinity,
             height: 190,
-            child: CustomPaint(
-              painter: _CumulativePainter(
-                points: points,
-                domainStart: domainStart,
-                domainEnd: domainEnd,
-                projectedEndMb: isLive && view.hasTrend
-                    ? view.projectedMb()
-                    : null,
-                line: c.accent,
-                fillTop: c.accent.withAlpha(96),
-                fillBottom: c.accent.withAlpha(10),
-                grid: c.textMuted.withAlpha(68),
-                label: c.textMuted,
-                dotRing: c.textPrimary,
-              ),
-            ),
+            child: (hasLine || projected != null)
+                ? CustomPaint(
+                    painter: _CumulativePainter(
+                      points: points,
+                      domainStart: domainStart,
+                      domainEnd: domainEnd,
+                      projectedEndMb: projected,
+                      line: c.accent,
+                      fillTop: c.accent.withAlpha(90),
+                      fillBottom: c.accent.withAlpha(8),
+                      grid: c.textMuted.withAlpha(55),
+                      label: c.textMuted,
+                      dotRing: c.textPrimary,
+                    ),
+                  )
+                : Stack(
+                    children: [
+                      Positioned.fill(
+                        child: CustomPaint(
+                          painter: _EmptyGridPainter(
+                            color: c.textMuted.withAlpha(26),
+                          ),
+                        ),
+                      ),
+                      Center(
+                        child: Text(
+                          'Not enough samples yet',
+                          style: TextStyle(
+                            color: c.textMuted,
+                            fontSize: 11.5,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
           ),
           const SizedBox(height: 4),
           Padding(
-            padding: const EdgeInsets.only(left: 4, right: 34),
+            padding: const EdgeInsets.only(left: 4, right: 54),
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
@@ -847,140 +953,182 @@ class _UsagePageState extends State<UsagePage> {
     );
   }
 
+  Widget _legend(ZteColors c, Color color, String text) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: 14,
+          height: 2,
+          decoration: BoxDecoration(
+            color: color,
+            borderRadius: BorderRadius.circular(2),
+          ),
+        ),
+        const SizedBox(width: 5),
+        Text(text, style: TextStyle(color: c.textMuted, fontSize: 9.5)),
+      ],
+    );
+  }
+
+  Widget _legendDash(ZteColors c, String text) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        SizedBox(
+          width: 14,
+          height: 4,
+          child: CustomPaint(
+            painter: _DashLegendPainter(color: c.accent.withAlpha(160)),
+          ),
+        ),
+        const SizedBox(width: 5),
+        Text(text, style: TextStyle(color: c.textMuted, fontSize: 9.5)),
+      ],
+    );
+  }
+
   // ── Archived months (One UI list rows) ────────────────────────────
 
-  Widget _historyCard(List<CycleUsage> past) {
+  Widget _historyCard(List<CycleUsage> months, int liveRow) {
     final c = context.zc;
-    final maxMb = past.fold<double>(
+    final labels = UsageHistory.labels(months);
+    final maxMb = months.fold<double>(
       1.0,
       (m, cy) => cy.usedMb > m ? cy.usedMb : m,
     );
     return GlassCard(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          for (var i = 0; i < past.length; i++) ...[
-            if (i > 0) Divider(color: c.borderSubtle, height: 1),
-            _MonthRow(
-              cycle: past[i],
-              maxMb: maxMb,
-              selected: _selected == i + 1,
-              onTap: () => setState(() => _selected = i + 1),
-            ),
-          ],
-          Divider(color: c.borderSubtle, height: 1),
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 4),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    '${past.length} archived month${past.length == 1 ? '' : 's'}',
-                    style: TextStyle(color: c.textMuted, fontSize: 11),
-                  ),
+          Row(
+            children: [
+              Text(
+                'HISTORY',
+                style: TextStyle(
+                  color: c.textMuted,
+                  fontSize: 10,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 1.4,
                 ),
-                IconButton(
-                  tooltip: 'Clear archived months',
-                  onPressed: () async {
-                    final ok = await confirmAction(
-                      context,
-                      icon: Icons.history,
-                      title: 'Clear usage history?',
-                      message:
-                          'All archived months are deleted. The live cycle '
-                          'keeps tracking, and future rollovers archive '
-                          'again.',
-                      confirmLabel: 'Clear',
-                    );
-                    if (ok) widget.onClearHistory();
-                  },
-                  icon: Icon(
-                    Icons.delete_outline,
-                    size: 17,
-                    color: c.textMuted,
-                  ),
+              ),
+              const Spacer(),
+              Text(
+                '${months.length} month${months.length == 1 ? '' : 's'}',
+                style: TextStyle(color: c.textMuted, fontSize: 10.5),
+              ),
+              IconButton(
+                tooltip: 'Clear history',
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(
+                  minWidth: 40,
+                  minHeight: 40,
                 ),
-              ],
-            ),
+                visualDensity: VisualDensity.compact,
+                onPressed: _confirmClearHistory,
+                icon: Icon(
+                  Icons.delete_outline,
+                  size: 16,
+                  color: c.textMuted,
+                ),
+              ),
+            ],
           ),
+          const SizedBox(height: 2),
+          for (var i = 0; i < months.length; i++)
+            () {
+              // The live row maps to the hero's index 0; archived rows
+              // map to 1..n in the builder's `past` list.
+              final sel = liveRow < 0
+                  ? i + 1
+                  : i == liveRow
+                      ? 0
+                      : i < liveRow
+                          ? i + 1
+                          : i;
+              return _MonthRow(
+                cycle: months[i],
+                label: labels[i],
+                subtitle: i == liveRow
+                    ? 'this month'
+                    : 'ended ${shortDate(months[i].lastAt)}',
+                maxMb: maxMb,
+                selected: _selected == sel,
+                onTap: () => setState(() => _selected = sel),
+              );
+            }(),
         ],
       ),
     );
   }
 
-  /// All-time entry: its own tappable row with a proper home above the
-  /// archive, far from the delete button.
+  Future<void> _confirmClearHistory() async {
+    final ok = await confirmAction(
+      context,
+      icon: Icons.history,
+      title: 'Clear usage history?',
+      message: 'Archived months are deleted. This month keeps tracking.',
+      confirmLabel: 'Clear',
+    );
+    if (ok) widget.onClearHistory();
+  }
+
+  /// All-time summary row: the total is the headline, not an icon.
   Widget _allTimeEntry(UsageHistory usage, DataPlanState? plan) {
     final c = context.zc;
     final past = usage.past;
     final live = usage.current;
     final total =
         past.fold<double>(0, (a, cy) => a + cy.usedMb) + (live?.usedMb ?? 0);
-    final cycles = past.length + (live != null ? 1 : 0);
+    final monthCount = <String>{
+      ...UsageHistory.byMonth(past).map((m) => m.id),
+      if (live != null) UsageHistory.monthKey(live.startedAt),
+    }.length;
     return GlassCard(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+      padding: const EdgeInsets.fromLTRB(16, 12, 12, 12),
       child: InkWell(
         onTap: () => _openAllTime(usage, plan),
         borderRadius: BorderRadius.circular(10),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 8),
-          child: Row(
-            children: [
-              Container(
-                width: 32,
-                height: 32,
-                decoration: BoxDecoration(
-                  color: c.accent.withAlpha(22),
-                  borderRadius: BorderRadius.circular(9),
-                  border: Border.all(color: c.accent.withAlpha(56)),
-                ),
-                child: Icon(
-                  Icons.all_inclusive,
-                  size: 15,
-                  color: c.accentText,
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'All time',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: c.textPrimary,
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w700,
-                      ),
+        child: Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    'ALL TIME',
+                    style: TextStyle(
+                      color: c.textMuted,
+                      fontSize: 10,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 1.4,
                     ),
-                    Text(
-                      '$cycles cycle${cycles == 1 ? '' : 's'} on record',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(color: c.textMuted, fontSize: 11),
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    ZteClient.formatDataVolume(total),
+                    style: TextStyle(
+                      color: c.textPrimary,
+                      fontSize: 22,
+                      height: 1.0,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: -0.3,
+                      fontFeatures: const [FontFeature.tabularFigures()],
                     ),
-                  ],
-                ),
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    '$monthCount month${monthCount == 1 ? '' : 's'} on record',
+                    style: TextStyle(color: c.textMuted, fontSize: 10.5),
+                  ),
+                ],
               ),
-              const SizedBox(width: 8),
-              Text(
-                ZteClient.formatDataVolume(total),
-                style: TextStyle(
-                  color: c.textPrimary,
-                  fontSize: 13,
-                  fontWeight: FontWeight.w700,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                ),
-              ),
-              const SizedBox(width: 4),
-              Icon(Icons.chevron_right, size: 15, color: c.textMuted),
-            ],
-          ),
+            ),
+            Icon(Icons.chevron_right, size: 18, color: c.textMuted),
+          ],
         ),
       ),
     );
@@ -989,31 +1137,44 @@ class _UsagePageState extends State<UsagePage> {
   Widget _alertCard(double? alertMb) {
     final c = context.zc;
     return GlassCard(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
       child: InkWell(
         onTap: _editAlert,
+        borderRadius: BorderRadius.circular(10),
         child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 8),
+          padding: const EdgeInsets.symmetric(vertical: 10),
           child: Row(
             children: [
               Icon(
                 alertMb == null
-                    ? Icons.notifications_off_outlined
+                    ? Icons.notifications_none
                     : Icons.notifications_active_outlined,
                 size: 16,
                 color: alertMb == null ? c.textMuted : c.accentText,
               ),
               const SizedBox(width: 10),
               Expanded(
-                child: Text(
-                  alertMb == null
-                      ? 'No alert line yet'
-                      : 'Alert at ${ZteClient.formatDataVolume(alertMb)}',
-                  style: TextStyle(
-                    color: c.textSecondary,
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w600,
-                  ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      alertMb == null
+                          ? 'Set a usage alert'
+                          : 'Alert at ${ZteClient.formatDataVolume(alertMb)}',
+                      style: TextStyle(
+                        color: c.textSecondary,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    Text(
+                      alertMb == null
+                          ? 'Get notified when you pass a limit.'
+                          : 'One notification per cycle.',
+                      style: TextStyle(color: c.textMuted, fontSize: 10.5),
+                    ),
+                  ],
                 ),
               ),
               Icon(Icons.edit_outlined, size: 14, color: c.textMuted),
@@ -1147,7 +1308,7 @@ class _UsagePageState extends State<UsagePage> {
     }
 
     return GlassCard(
-      padding: const EdgeInsets.all(18),
+      padding: const EdgeInsets.all(16),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1340,14 +1501,6 @@ class _UsagePageState extends State<UsagePage> {
                   ),
                 ),
               ),
-              if (balance != null && balance.totalMb > 0) ...[
-                const SizedBox(width: 10),
-                Text(
-                  '${ZteClient.formatDataVolume(balance.totalMb)} · '
-                  '${ZteClient.timeAgo(balance.fetchedAt)}',
-                  style: TextStyle(color: c.textMuted, fontSize: 11),
-                ),
-              ],
             ],
           ),
         ],
@@ -1654,354 +1807,9 @@ class _UsagePageState extends State<UsagePage> {
     );
   }
 
-  /// One tap, prefilled with the current plan's figures: the new bundle
-  /// starts from today's counter, the old one archives with what it used.
-  // ── All time: the full breakdown ───────────────────────────────
-
+  /// All time: the full breakdown, in its own sheet.
   Future<void> _openAllTime(UsageHistory usage, DataPlanState? plan) {
-    final c = context.zc;
-    final past = usage.past;
-    final live = usage.current;
-    final archived = past.fold<double>(0, (a, cy) => a + cy.usedMb);
-    final allTime = archived + (live?.usedMb ?? 0);
-    final rows = <({String label, String sub, double mb})>[
-      if (live != null)
-        (label: live.label, sub: 'this cycle · to date', mb: live.usedMb),
-      for (final cy in past)
-        (label: cy.label, sub: 'archived', mb: cy.usedMb),
-    ];
-    final maxMb = rows.fold<double>(1.0, (m, r) => r.mb > m ? r.mb : m);
-    ({String label, double mb})? biggest;
-    if (past.isNotEmpty) {
-      final b = past.reduce((a, b) => a.usedMb >= b.usedMb ? a : b);
-      biggest = (label: b.label, mb: b.usedMb);
-    } else if (live != null) {
-      biggest = (label: live.label, mb: live.usedMb);
-    }
-    final spent = plan?.totalSpent ?? 0;
-    // Month spend at the current plan's per-GB rate: an estimate, since
-    // the plan hasn't covered the whole history.
-    final double? unitRate = plan != null &&
-            plan.priceNaira != null &&
-            plan.quotaMb > 0
-        ? plan.priceNaira! / plan.quotaMb
-        : null;
-
-    Widget statRow(IconData icon, String label, String value) => Padding(
-          padding: const EdgeInsets.symmetric(vertical: 7),
-          child: Row(
-            children: [
-              Icon(icon, size: 15, color: c.textMuted),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  label,
-                  style: TextStyle(color: c.textSecondary, fontSize: 12.5),
-                ),
-              ),
-              Text(
-                value,
-                style: TextStyle(
-                  color: c.textPrimary,
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w700,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                ),
-              ),
-            ],
-          ),
-        );
-
-    final content = Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          FittedBox(
-            fit: BoxFit.scaleDown,
-            alignment: Alignment.centerLeft,
-            child: Text(
-              ZteClient.formatDataVolume(allTime),
-              style: TextStyle(
-                color: c.textPrimary,
-                fontSize: 40,
-                height: 1.0,
-                fontWeight: FontWeight.w800,
-                fontFeatures: const [FontFeature.tabularFigures()],
-              ),
-            ),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            '${past.length + (live != null ? 1 : 0)} cycle${past.length + (live != null ? 1 : 0) == 1 ? '' : 's'} on record',
-            style: TextStyle(color: c.textMuted, fontSize: 11.5),
-          ),
-          const SizedBox(height: 12),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(99),
-            child: SizedBox(
-              height: 7,
-              child: Row(
-                children: [
-                  if (archived > 0)
-                    Flexible(
-                      flex: (archived * 1000).round().clamp(1, 1000000),
-                      child: Container(color: c.accent.withAlpha(170)),
-                    ),
-                  if (live != null && live.usedMb > 0)
-                    Flexible(
-                      flex: (live.usedMb * 1000).round().clamp(1, 1000000),
-                      child: Container(color: c.live),
-                    ),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 8),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              if (live != null)
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      'THIS CYCLE',
-                      style: TextStyle(
-                        color: c.textMuted,
-                        fontSize: 9.5,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: 1.5,
-                      ),
-                    ),
-                    Text(
-                      ZteClient.formatDataVolume(live.usedMb),
-                      style: TextStyle(
-                        color: c.live,
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w700,
-                        fontFeatures: const [FontFeature.tabularFigures()],
-                      ),
-                    ),
-                  ],
-                ),
-              if (archived > 0)
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      'ARCHIVED',
-                      style: TextStyle(
-                        color: c.textMuted,
-                        fontSize: 9.5,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: 1.5,
-                      ),
-                    ),
-                    Text(
-                      ZteClient.formatDataVolume(archived),
-                      style: TextStyle(
-                        color: c.accentText,
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w700,
-                        fontFeatures: const [FontFeature.tabularFigures()],
-                      ),
-                    ),
-                  ],
-                ),
-            ],
-          ),
-          Divider(color: c.borderSubtle, height: 22),
-          statRow(
-            Icons.calendar_month,
-            'Months tracked',
-            '${past.length + (live != null ? 1 : 0)}',
-          ),
-          if (past.isNotEmpty)
-            statRow(
-              Icons.analytics_outlined,
-              'Monthly average',
-              ZteClient.formatDataVolume(archived / past.length),
-            ),
-          if (biggest != null)
-            statRow(
-              Icons.emoji_events_outlined,
-              'Biggest · ${biggest.label}',
-              ZteClient.formatDataVolume(biggest.mb),
-            ),
-          if (spent > 0)
-            statRow(
-              Icons.payments_outlined,
-              'Spent on bundles',
-              formatNaira(spent),
-            ),
-          if (unitRate != null && allTime > 0)
-            statRow(
-              Icons.savings_outlined,
-              'Est. lifetime cost',
-              '≈${formatNaira(allTime * unitRate)}',
-            ),
-          if (rows.length > 1) ...[
-            Divider(color: c.borderSubtle, height: 22),
-            Text(
-              'BY MONTH',
-              style: TextStyle(
-                color: c.textMuted,
-                fontSize: 10,
-                fontWeight: FontWeight.w800,
-                letterSpacing: 2,
-              ),
-            ),
-            const SizedBox(height: 8),
-            for (final r in rows)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 5),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Expanded(
-                          child: Text(
-                            '${r.label} · ${r.sub}',
-                            style: TextStyle(
-                              color: c.textSecondary,
-                              fontSize: 12,
-                            ),
-                          ),
-                        ),
-                        Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.end,
-                          children: [
-                            Text(
-                              ZteClient.formatDataVolume(r.mb),
-                              style: TextStyle(
-                                color: c.textPrimary,
-                                fontSize: 12,
-                                fontWeight: FontWeight.w700,
-                                fontFeatures: const [
-                                  FontFeature.tabularFigures()
-                                ],
-                              ),
-                            ),
-                            if (unitRate != null)
-                              Text(
-                                '≈${formatNaira(r.mb * unitRate)}',
-                                style: TextStyle(
-                                  color: c.textMuted,
-                                  fontSize: 10.5,
-                                  fontFeatures: const [
-                                    FontFeature.tabularFigures()
-                                  ],
-                                ),
-                              ),
-                          ],
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 4),
-                    ShareBar(
-                      fraction: r.mb / maxMb,
-                      color: c.accent.withAlpha(150),
-                    ),
-                  ],
-                ),
-              ),
-          ],
-        ],
-      );
-
-    return showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (ctx) => SafeArea(
-        child: Container(
-          constraints: BoxConstraints(
-            maxHeight: MediaQuery.of(ctx).size.height * 0.85,
-          ),
-          decoration: BoxDecoration(
-            color: c.surfaceLifted,
-            borderRadius:
-                const BorderRadius.vertical(top: Radius.circular(24)),
-            border: Border.all(color: c.borderSubtle),
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const SizedBox(height: 10),
-              Container(
-                width: 36,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: c.textMuted.withAlpha(70),
-                  borderRadius: BorderRadius.circular(99),
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 12, 20, 4),
-                child: Row(
-                  children: [
-                    Container(
-                      width: 34,
-                      height: 34,
-                      decoration: BoxDecoration(
-                        color: c.accent.withAlpha(26),
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: c.accent.withAlpha(80)),
-                      ),
-                      child: Icon(
-                        Icons.all_inclusive,
-                        size: 17,
-                        color: c.accentText,
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            'All time',
-                            style: TextStyle(
-                              color: c.textPrimary,
-                              fontSize: 16,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                          Text(
-                            'Every megabyte this app has seen',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: c.textMuted,
-                              fontSize: 11.5,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              Flexible(
-                child: SingleChildScrollView(
-                  physics: const BouncingScrollPhysics(),
-                  padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
-                  child: content,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
+    return showAllTimeSheet(context, usage: usage, plan: plan);
   }
 }
 
@@ -2009,12 +1817,16 @@ class _UsagePageState extends State<UsagePage> {
 /// value right, thin share-of-max bar. Tap re-aims the page at it.
 class _MonthRow extends StatelessWidget {
   final CycleUsage cycle;
+  final String label;
+  final String subtitle;
   final double maxMb;
   final bool selected;
   final VoidCallback onTap;
 
   const _MonthRow({
     required this.cycle,
+    required this.label,
+    required this.subtitle,
     required this.maxMb,
     required this.selected,
     required this.onTap,
@@ -2023,80 +1835,90 @@ class _MonthRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.zc;
-    return InkWell(
-      onTap: onTap,
+    return Material(
+      color: Colors.transparent,
       borderRadius: BorderRadius.circular(10),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 9),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Container(
-                  width: 32,
-                  height: 32,
-                  decoration: BoxDecoration(
-                    color: selected
-                        ? c.accent.withAlpha(46)
-                        : c.accent.withAlpha(22),
-                    borderRadius: BorderRadius.circular(9),
-                    border: Border.all(
-                      color: selected
-                          ? c.accent.withAlpha(110)
-                          : c.accent.withAlpha(56),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(10),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          curve: Curves.easeOut,
+          margin: const EdgeInsets.symmetric(vertical: 2),
+          padding: const EdgeInsets.fromLTRB(10, 9, 10, 9),
+          decoration: BoxDecoration(
+            color: selected ? c.accent.withAlpha(16) : Colors.transparent,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+              color: selected
+                  ? c.accent.withAlpha(60)
+                  : Colors.transparent,
+            ),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  if (selected) ...[
+                    Container(
+                      width: 6,
+                      height: 6,
+                      decoration: BoxDecoration(
+                        color: c.accent,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                    const SizedBox(width: 7),
+                  ],
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: c.textPrimary,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        Text(
+                          subtitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: c.textMuted,
+                            fontSize: 10.5,
+                          ),
+                        ),
+                      ],
                     ),
                   ),
-                  child: Icon(
-                    selected ? Icons.calendar_month : Icons.calendar_today,
-                    size: 15,
-                    color: c.accentText,
+                  const SizedBox(width: 8),
+                  Text(
+                    ZteClient.formatDataVolume(cycle.usedMb),
+                    style: TextStyle(
+                      color: c.textPrimary,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w800,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
                   ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        cycle.label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: c.textPrimary,
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      Text(
-                        'ended ${shortDate(cycle.lastAt)}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(color: c.textMuted, fontSize: 11),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Text(
-                  ZteClient.formatDataVolume(cycle.usedMb),
-                  style: TextStyle(
-                    color: c.textPrimary,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 7),
-            ShareBar(
-              fraction: cycle.usedMb / maxMb,
-              color: c.accent.withAlpha(150),
-            ),
-          ],
+                ],
+              ),
+              const SizedBox(height: 7),
+              ShareBar(
+                fraction: cycle.usedMb / maxMb,
+                color: selected ? c.accent : c.accent.withAlpha(140),
+                height: 4,
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -2109,6 +1931,48 @@ class _MonthRow extends StatelessWidget {
 /// % labels on the right edge; the newest real sample gets a dot; the
 /// live cycle extends a dashed projection with a hollow forecast ring,
 /// named in the card header.
+class _EmptyGridPainter extends CustomPainter {
+  final Color color;
+  const _EmptyGridPainter({required this.color});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..strokeWidth = 1;
+    for (final f in const [0.0, 0.5, 1.0]) {
+      final y = 6 + (1 - f) * (size.height - 12);
+      canvas.drawLine(Offset(4, y), Offset(size.width, y), paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_EmptyGridPainter old) => old.color != color;
+}
+
+class _DashLegendPainter extends CustomPainter {
+  final Color color;
+  const _DashLegendPainter({required this.color});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..strokeWidth = 1.4;
+    final y = size.height / 2;
+    for (double x = 0; x < size.width; x += 5) {
+      canvas.drawLine(
+        Offset(x, y),
+        Offset((x + 2.5).clamp(0, size.width), y),
+        paint,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_DashLegendPainter old) => old.color != color;
+}
+
 class _CumulativePainter extends CustomPainter {
   final List<(DateTime, double)> points;
   final DateTime domainStart;
@@ -2135,7 +1999,7 @@ class _CumulativePainter extends CustomPainter {
   });
 
   static const _left = 4.0;
-  static const _right = 38.0; // % labels on the right edge
+  static const _right = 54.0; // GB labels on the right edge
   static const _top = 6.0;
   static const _bottom = 6.0;
 
@@ -2168,7 +2032,7 @@ class _CumulativePainter extends CustomPainter {
       canvas.drawLine(Offset(_left, y), Offset(_left + chartW, y), gridPaint);
       _label(
         canvas,
-        '${(f * 100).round()}%',
+        ZteClient.formatDataVolume(maxMb * f),
         Offset(_left + chartW + 6, y),
       );
     }

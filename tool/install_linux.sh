@@ -21,11 +21,13 @@ APP_ID_FALLBACK="com.example.zte_mf935_app"
 
 NO_BUILD=0
 UNINSTALL=0
+PURGE=0
 for arg in "$@"; do
   case "$arg" in
     --no-build) NO_BUILD=1 ;;
     --uninstall) UNINSTALL=1 ;;
-    *) echo "usage: $0 [--no-build] [--uninstall]" >&2; exit 1 ;;
+    --purge) PURGE=1; UNINSTALL=1 ;;
+    *) echo "usage: $0 [--no-build] [--uninstall [--purge]]" >&2; exit 1 ;;
   esac
 done
 
@@ -45,6 +47,17 @@ if [ "$UNINSTALL" = 1 ]; then
   done
   gtk-update-icon-cache -f "$ICONS_DIR" >/dev/null 2>&1 || true
   update-desktop-database "$APPS_DIR" >/dev/null 2>&1 || true
+  # The PC usage collector is a separate systemd service. Remove it so
+  # uninstalling the app does not leave a background process behind.
+  if [ -f /etc/systemd/system/mf935-netmon.service ] || \
+     [ -f /usr/local/lib/mf935/pc_usage_collector.py ]; then
+    echo "Removing the PC usage collector (sudo required)…"
+    if [ "$PURGE" = 1 ]; then
+      sudo "$REPO/tool/setup_pc_usage.sh" --uninstall --purge || true
+    else
+      sudo "$REPO/tool/setup_pc_usage.sh" --uninstall || true
+    fi
+  fi
   echo "Uninstalled $APP_NAME."
   exit 0
 fi
