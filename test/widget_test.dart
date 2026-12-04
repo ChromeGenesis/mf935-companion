@@ -154,8 +154,10 @@ void main() {
     expect(ZteClient.sanitizeUssdText('a\\nb\u0007c'), 'a\nbc');
     // Clean replies pass through unchanged (no phantom line breaks).
     expect(ZteClient.sanitizeUssdText('Balance: 2.3GB'), 'Balance: 2.3GB');
-    expect(ZteClient.sanitizeUssdText('Ready by 12:30 pm'),
-        'Ready by 12:30 pm');
+    expect(
+      ZteClient.sanitizeUssdText('Ready by 12:30 pm'),
+      'Ready by 12:30 pm',
+    );
     expect(ZteClient.sanitizeUssdText(''), '');
   });
 
@@ -183,27 +185,37 @@ void main() {
     expect(loaded.first.request, h.first.request);
     expect(loaded.first.ok, isTrue);
     // Timestamps round-trip at millisecond precision (JSON encoding).
-    expect(loaded.last.at.millisecondsSinceEpoch,
-        h.last.at.millisecondsSinceEpoch);
+    expect(
+      loaded.last.at.millisecondsSinceEpoch,
+      h.last.at.millisecondsSinceEpoch,
+    );
   });
 
   test('SMS auto-clean opt-out: defaults on, migrates legacy once', () async {
     SharedPreferences.setMockInitialValues({});
-    expect(await loadSmsAutoCleanOff(), isFalse,
-        reason: 'auto-clean is always on by default');
+    expect(
+      await loadSmsAutoCleanOff(),
+      isFalse,
+      reason: 'auto-clean is always on by default',
+    );
 
     // Legacy opt-in key flips once into the new inverted key.
     SharedPreferences.setMockInitialValues({'sms_autoclean': false});
     expect(await loadSmsAutoCleanOff(), isTrue);
-    expect(await loadSmsAutoCleanOff(), isTrue,
-        reason: 'migration persisted — stable across restarts');
+    expect(
+      await loadSmsAutoCleanOff(),
+      isTrue,
+      reason: 'migration persisted — stable across restarts',
+    );
 
     SharedPreferences.setMockInitialValues({'sms_autoclean': true});
     expect(await loadSmsAutoCleanOff(), isFalse);
 
     // New key wins over any legacy value.
-    SharedPreferences.setMockInitialValues(
-        {'sms_autoclean': false, 'sms_autoclean_off': false});
+    SharedPreferences.setMockInitialValues({
+      'sms_autoclean': false,
+      'sms_autoclean_off': false,
+    });
     expect(await loadSmsAutoCleanOff(), isFalse);
     await saveSmsAutoCleanOff(true);
     expect(await loadSmsAutoCleanOff(), isTrue);
@@ -299,9 +311,7 @@ void main() {
     // Under a day: HH:mm:ss only.
     expect(formatCountdown(const Duration(hours: 5)), '05:00:00');
     expect(
-      formatCountdown(
-        const Duration(hours: 14, minutes: 22, seconds: 31),
-      ),
+      formatCountdown(const Duration(hours: 14, minutes: 22, seconds: 31)),
       '14:22:31',
     );
     expect(formatCountdown(const Duration(seconds: 90)), '00:01:30');
@@ -405,17 +415,20 @@ void main() {
     expect(s.sinr, 9);
     expect(s.rsrp, isNull);
     // Decimal firmware answers round instead of failing.
-    s = parseSignalSample(
-      {'lte_rsrp': '-95.0', 'lte_rsrq': '-11.5', 'rssi': '-70'},
-      at,
-    );
+    s = parseSignalSample({
+      'lte_rsrp': '-95.0',
+      'lte_rsrq': '-11.5',
+      'rssi': '-70',
+    }, at);
     expect(s.rsrp, -95);
     expect(s.rsrq, -12);
     // Sentinels and garbage stay null, never invented.
-    s = parseSignalSample(
-      {'lte_rsrp': '0', 'lte_rsrq': '', 'lte_sinr': 'abc', 'rssi': '5'},
-      at,
-    );
+    s = parseSignalSample({
+      'lte_rsrp': '0',
+      'lte_rsrq': '',
+      'lte_sinr': 'abc',
+      'rssi': '5',
+    }, at);
     expect(s.rsrp, isNull);
     expect(s.rsrq, isNull);
     expect(s.sinr, isNull);
@@ -442,7 +455,8 @@ void main() {
     expect(rssiScore(null), -1);
   });
 
-  test('Speed test math: median + throughput', () {    expect(medianOf([3.0]), 3.0);
+  test('Speed test math: median + throughput', () {
+    expect(medianOf([3.0]), 3.0);
     expect(medianOf([1.0, 3.0, 2.0]), 2.0);
     expect(medianOf([1.0, 2.0, 3.0, 4.0]), 2.5);
     expect(() => medianOf([]), throwsArgumentError);
@@ -616,13 +630,15 @@ void main() {
     expect(fired.first.body, contains('4/5'));
     // Same episode re-fires nothing (quiet period + streak latch).
     expect(
-      eng.tick(
-        reachable: true,
-        bars: 1,
-        networkType: 'LTE',
-        settings: settings,
-        now: step(1),
-      ).where((a) => a.id == SmartAlertId.placementDegraded),
+      eng
+          .tick(
+            reachable: true,
+            bars: 1,
+            networkType: 'LTE',
+            settings: settings,
+            now: step(1),
+          )
+          .where((a) => a.id == SmartAlertId.placementDegraded),
       isEmpty,
     );
 
@@ -642,10 +658,7 @@ void main() {
       settings: settings,
       now: step(1),
     );
-    expect(
-      fb.where((a) => a.id == SmartAlertId.networkFallback).length,
-      1,
-    );
+    expect(fb.where((a) => a.id == SmartAlertId.networkFallback).length, 1);
     expect(fb.first.body, contains('LTE'));
     expect(fb.first.body, contains('WCDMA'));
 
@@ -662,10 +675,7 @@ void main() {
         now: step(1),
       );
     }
-    expect(
-      out.where((a) => a.id == SmartAlertId.repeatedOutage).length,
-      1,
-    );
+    expect(out.where((a) => a.id == SmartAlertId.repeatedOutage).length, 1);
     expect(out.first.body, contains('3×'));
 
     // Disabled alert never fires.
@@ -712,16 +722,10 @@ void main() {
   });
 
   test('Device store: joins, two-miss leaves, names, decode', () {
-    AttachedDevice dev(String mac, [String host = 'h']) => AttachedDevice(
-      mac: mac,
-      hostname: host,
-      ip: '192.168.0.2',
-    );
+    AttachedDevice dev(String mac, [String host = 'h']) =>
+        AttachedDevice(mac: mac, hostname: host, ip: '192.168.0.2');
     final t0 = DateTime(2026, 1, 1, 12, 0);
-    var m = const DeviceStore().merge(
-      [dev('AA', 'laptop')],
-      now: t0,
-    );
+    var m = const DeviceStore().merge([dev('AA', 'laptop')], now: t0);
     expect(m.events.length, 1);
     expect(m.events.first.joined, isTrue);
     expect(m.store.present().length, 1);
@@ -751,22 +755,15 @@ void main() {
   });
 
   test('Device store: rename on sight updates the record', () {
-    AttachedDevice dev(String mac, [String host = 'h']) => AttachedDevice(
-      mac: mac,
-      hostname: host,
-      ip: '192.168.0.2',
-    );
+    AttachedDevice dev(String mac, [String host = 'h']) =>
+        AttachedDevice(mac: mac, hostname: host, ip: '192.168.0.2');
     final t0 = DateTime(2026, 1, 1, 12, 0);
-    var m = const DeviceStore().merge(
-      [dev('AA', 'laptop')],
-      now: t0,
-    );
+    var m = const DeviceStore().merge([dev('AA', 'laptop')], now: t0);
     // Same MAC, new hostname: the record follows the rename, no
     // join/leave noise — the card renders the live value.
-    m = m.store.merge(
-      [dev('AA', 'renamed-laptop')],
-      now: t0.add(const Duration(minutes: 5)),
-    );
+    m = m.store.merge([
+      dev('AA', 'renamed-laptop'),
+    ], now: t0.add(const Duration(minutes: 5)));
     expect(m.events, isEmpty);
     expect(m.store.known['AA']!.lastHostname, 'renamed-laptop');
     expect(m.store.present().single.lastHostname, 'renamed-laptop');
@@ -776,7 +773,9 @@ void main() {
     expect(const MonitorSettings().mode, MonitorMode.desk);
     expect(monitorInterval(MonitorMode.travel), const Duration(seconds: 90));
     expect(monitorInterval(MonitorMode.desk), const Duration(seconds: 30));
-    final d = MonitorSettings.decode('{"mode":"travel","lowBatteryPercent":15}');
+    final d = MonitorSettings.decode(
+      '{"mode":"travel","lowBatteryPercent":15}',
+    );
     expect(d.mode, MonitorMode.travel);
     expect(d.lowBatteryPercent, 15);
     expect(MonitorSettings.decode('junk').lowBatteryPercent, 20);
@@ -843,10 +842,7 @@ void main() {
       ],
       unsupported: {'USSD_PROCESS': 'flag=41'},
     );
-    final text = buildIncidentText(
-      input,
-      now: DateTime(2026, 1, 1, 12, 30),
-    );
+    final text = buildIncidentText(input, now: DateTime(2026, 1, 1, 12, 30));
     expect(text, contains('Signal 2/5 on WCDMA'));
     expect(text, contains('…2233'));
     expect(text, isNot(contains('AA:BB:CC')));
@@ -859,10 +855,8 @@ void main() {
   });
 
   test('Advanced: best-time, schedules, discovery split', () {
-    SpeedRecord rec(int hour, double down) => SpeedRecord(
-      at: DateTime(2026, 1, 5, hour, 10),
-      downMbps: down,
-    );
+    SpeedRecord rec(int hour, double down) =>
+        SpeedRecord(at: DateTime(2026, 1, 5, hour, 10), downMbps: down);
     // Evenings win: two 18–20h samples beat a single noon spike.
     final best = bestTimeOfDay([
       rec(18, 20),
@@ -891,9 +885,10 @@ void main() {
     );
     expect(done.dueAt(DateTime(2026, 1, 1, 7, 30)), isFalse);
     expect(
-      const ScheduledDiag(enabled: false, hour: 7).dueAt(
-        DateTime(2026, 1, 1, 7, 0),
-      ),
+      const ScheduledDiag(
+        enabled: false,
+        hour: 7,
+      ).dueAt(DateTime(2026, 1, 1, 7, 0)),
       isFalse,
     );
     expect(UsageHistory.dayKey(DateTime(2026, 3, 4, 5, 6)), '2026-03-04');
@@ -916,10 +911,7 @@ void main() {
 
     // Restore validation rejects garbage before touching prefs.
     expect(restoreBackup('not json'), throwsFormatException);
-    expect(
-      restoreBackup('{"app":"other","data":{}}'),
-      throwsFormatException,
-    );
+    expect(restoreBackup('{"app":"other","data":{}}'), throwsFormatException);
   });
 
   test('Session recovery policy: hollow polls + polite retry cadence', () {
@@ -937,9 +929,14 @@ void main() {
     // Only *unreachable* failures keep the watchdog alive: retrying a
     // wrong password would burn the firmware's attempt budget.
     expect(const LoginResult.unreachable('connect timeout').reachable, isFalse);
-    expect(shouldKeepWatching(const LoginResult.unreachable('timeout')), isTrue);
     expect(
-      shouldKeepWatching(const LoginResult(false, 'Wrong password (result=3).')),
+      shouldKeepWatching(const LoginResult.unreachable('timeout')),
+      isTrue,
+    );
+    expect(
+      shouldKeepWatching(
+        const LoginResult(false, 'Wrong password (result=3).'),
+      ),
       isFalse,
     );
     expect(shouldKeepWatching(const LoginResult(true, 'ok')), isFalse);
@@ -969,11 +966,7 @@ void main() {
         home: Scaffold(
           body: Padding(
             padding: const EdgeInsets.fromLTRB(12, 0, 12, 0),
-            child: UssdTab(
-              client: client,
-              connected: true,
-              log: log ?? (_) {},
-            ),
+            child: UssdTab(client: client, connected: true, log: log ?? (_) {}),
           ),
         ),
       ),
@@ -989,13 +982,29 @@ void main() {
 
     final grid = tester.getRect(find.byKey(const Key('ussd-keypad')));
     final actions = tester.getRect(find.byKey(const Key('ussd-action-row')));
-    // The action row is welded to the last key row (2dp spacer).
-    expect(actions.top - grid.bottom, lessThan(8));
-    // Four 58dp rows + the action row: the whole pad stays compact.
-    expect(actions.bottom - grid.top, lessThan(320));
+    // The action row sits just under the last key row, with the send
+    // circle's own breathing room — not welded to the bottom edge.
+    expect(actions.top - grid.bottom, lessThan(20));
+    // Four 64dp rows + the action row: the pad stays compact but airy.
+    expect(actions.bottom - grid.top, lessThan(370));
     // `* 0 #` sits in that last row, above the actions.
     final star = tester.getRect(find.text('*'));
     expect(star.bottom, lessThanOrEqualTo(actions.top + 1));
+  });
+
+  testWidgets('USSD console fills the tab instead of leaving dead space', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    await pumpUssd(tester, ZteClient());
+    final screenHeight =
+        tester.view.physicalSize.height / tester.view.devicePixelRatio;
+    final card = tester.getRect(find.byKey(const Key('ussd-console-card')));
+    // The card fills the viewport (minus the 16dp scroll breathing room)
+    // and the keypad sits low, stock-dialer style.
+    expect(card.height, closeTo(screenHeight - 16, 2));
+    final actions = tester.getRect(find.byKey(const Key('ussd-action-row')));
+    expect(actions.bottom, greaterThan(screenHeight * 0.6));
   });
 
   testWidgets('USSD entry field is glass, not the Material black fill', (
@@ -1007,9 +1016,9 @@ void main() {
       find.byKey(const Key('ussd-code-field')),
     );
     // The app theme fills inputs opaque black; the dialer display opts
-    // out and leans on its own translucent glass tile instead.
+    // out and is a plain number display, not a boxed field.
     expect(field.decoration?.filled, isFalse);
-    expect(field.decoration?.hintText, contains('*312#'));
+    expect(field.decoration?.hintText, contains('USSD'));
   });
 
   testWidgets('USSD keypad survives large system text scales', (tester) async {
@@ -1038,7 +1047,7 @@ void main() {
       // The keypad is clamped at 1.5x: it grows, but never past a size
       // that stops fitting the phone.
       final grid = tester.getRect(find.byKey(const Key('ussd-keypad')));
-      expect(grid.height, lessThanOrEqualTo(58 * 1.5 * 4 + 1));
+      expect(grid.height, lessThanOrEqualTo(64 * 1.5 * 4 + 1));
       expect(find.byKey(const Key('ussd-action-row')), findsOneWidget);
     }
   });
@@ -1069,11 +1078,11 @@ void main() {
     expect(find.byKey(const Key('ussd-code-field')), findsNothing);
     expect(find.byKey(const Key('ussd-reply-send')), findsOneWidget);
 
-    // Wide desktop window: two-column layout stays intact.
+    // Wide desktop window: the console stays one readable column.
     tester.view.physicalSize = const Size(2400, 1400);
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('ussd-keypad')), findsOneWidget);
-    expect(find.textContaining('HISTORY'), findsOneWidget);
+    expect(find.textContaining('HISTORY'), findsNothing);
   });
 
   testWidgets('USSD menu mode: field yields, * and # answer, inline send', (
@@ -1092,16 +1101,17 @@ void main() {
     // banner so multi-line menu text gets the height instead.
     expect(find.byKey(const Key('ussd-code-field')), findsNothing);
     expect(find.textContaining('MENU AWAITS REPLY'), findsOneWidget);
-    // (The same text also lands in the history card below the console.)
     expect(
       find.descendant(
         of: find.byKey(const Key('ussd-response-box')),
-        matching: find.textContaining('1 My Airtel Offer'),
+        matching: find.textContaining('My Airtel Offer'),
       ),
       findsOneWidget,
     );
     final box = tester.getRect(find.byKey(const Key('ussd-response-box')));
-    expect(box.height, lessThanOrEqualTo(232.5));
+    // Fill mode gives the menu the middle of the console; it is bounded
+    // by the viewport and scrolls internally.
+    expect(box.height, lessThanOrEqualTo(500));
 
     // Navigation symbols are answer keys now, not dead keys.
     await tester.tap(find.text('*'));
@@ -1118,21 +1128,12 @@ void main() {
     expect(find.textContaining('MENU AWAITS REPLY'), findsOneWidget);
   });
 
-  testWidgets('USSD saved strip + history scroll in bounded containers', (
+  testWidgets('USSD saved strip scrolls in a bounded row; history is gone', (
     tester,
   ) async {
     SharedPreferences.setMockInitialValues({
       'ussd_saved': jsonEncode([
         for (var i = 0; i < 10; i++) {'code': '*93$i#', 'label': ''},
-      ]),
-      'ussd_history_v1': jsonEncode([
-        for (var i = 0; i < 14; i++)
-          {
-            'request': '*312*$i#',
-            'reply': 'reply $i line one\nline two',
-            'ok': true,
-            'at': 1700000000000,
-          },
       ]),
     });
     await pumpUssd(tester, ZteClient());
@@ -1140,7 +1141,7 @@ void main() {
     // Chips: one fixed-height row that scrolls sideways instead of
     // wrapping to a second row (the old container pushed the dialer down).
     final strip = tester.getRect(find.byKey(const Key('ussd-saved-strip')));
-    expect(strip.height, lessThanOrEqualTo(34));
+    expect(strip.height, lessThanOrEqualTo(42.1));
     expect(find.text('*930#'), findsOneWidget);
     final stripScroll = tester
         .state<ScrollableState>(
@@ -1154,20 +1155,9 @@ void main() {
         .position;
     expect(stripScroll.maxScrollExtent, greaterThan(0));
 
-    // History: capped viewport that scrolls itself, page never grows.
-    final list = tester.getRect(find.byKey(const Key('ussd-history-list')));
-    expect(list.height, lessThanOrEqualTo(320));
-    final listScroll = tester
-        .state<ScrollableState>(
-          find
-              .descendant(
-                of: find.byKey(const Key('ussd-history-list')),
-                matching: find.byType(Scrollable),
-              )
-              .first,
-        )
-        .position;
-    expect(listScroll.maxScrollExtent, greaterThan(0));
+    // The old history pane is gone: the console owns the tab.
+    expect(find.byKey(const Key('ussd-history-list')), findsNothing);
+    expect(find.textContaining('HISTORY'), findsNothing);
   });
 
   testWidgets("USSD shows the modem's raw reply when repair had to guess", (
@@ -1181,7 +1171,7 @@ void main() {
     await tester.pumpAndSettle();
 
     // The repaired text is what renders by default.
-    expect(find.textContaining('1 My Airtel Offer'), findsWidgets);
+    expect(find.textContaining('My Airtel Offer'), findsWidgets);
     // Raw differs here, so the toggle is offered — and a clean reply
     // would not offer it.
     final toggle = find.byKey(const Key('ussd-raw-toggle'));
@@ -1222,7 +1212,11 @@ void main() {
   ) async {
     SharedPreferences.setMockInitialValues({
       'ussd_saved': jsonEncode([
-        {'code': '*312#', 'label': 'My plan', 'steps': ['3', '1']},
+        {
+          'code': '*312#',
+          'label': 'My plan',
+          'steps': ['3', '1'],
+        },
       ]),
     });
     final client = _FakeUssdClient();
@@ -1249,81 +1243,78 @@ void main() {
       isTrue,
       reason: lines.join(' | '),
     );
-    expect(find.textContaining('9 8GB @N250'), findsWidgets);
+    expect(find.textContaining('8GB @N250'), findsWidgets);
   });
 
   // ── Persisted session log + stale-data honesty ─────────────────────
 
-  test('Session log persists across restarts and rotates oldest-first', () async {
-    final backend = MemoryLogBackend();
-    final store = LogStore(backend: backend, maxEvents: 3);
-    store.append(
-      LogKind.login,
-      'LOGIN ok @ 192.168.0.1',
-      at: DateTime(2026, 1, 2, 3, 4, 5),
-    );
-    store.append(
-      LogKind.sessionLost,
-      'status poll came back empty — session lost',
-      at: DateTime(2026, 1, 2, 3, 5, 5),
-    );
-    // Newest first, and formatted locale-independently so a restored
-    // log reads the same everywhere.
-    expect(store.events.first.kind, LogKind.sessionLost);
-    expect(
-      formatLogLine(store.events.last),
-      '03:04:05  LOGIN ok @ 192.168.0.1',
-    );
-    await store.flush();
+  test(
+    'Session log persists across restarts and rotates oldest-first',
+    () async {
+      final backend = MemoryLogBackend();
+      final store = LogStore(backend: backend, maxEvents: 3);
+      store.append(
+        LogKind.login,
+        'LOGIN ok @ 192.168.0.1',
+        at: DateTime(2026, 1, 2, 3, 4, 5),
+      );
+      store.append(
+        LogKind.sessionLost,
+        'status poll came back empty — session lost',
+        at: DateTime(2026, 1, 2, 3, 5, 5),
+      );
+      // Newest first, and formatted locale-independently so a restored
+      // log reads the same everywhere.
+      expect(store.events.first.kind, LogKind.sessionLost);
+      expect(
+        formatLogLine(store.events.last),
+        '03:04:05  LOGIN ok @ 192.168.0.1',
+      );
+      await store.flush();
 
-    // Rotation: only the newest [maxEvents] survive a long session.
-    for (var i = 0; i < 6; i++) {
-      store.append(LogKind.info, 'poll $i', at: DateTime(2026, 1, 2, 4, i));
-    }
-    await store.flush();
-    expect(store.events.length, 3);
-    expect(store.events.first.message, 'poll 5');
+      // Rotation: only the newest [maxEvents] survive a long session.
+      for (var i = 0; i < 6; i++) {
+        store.append(LogKind.info, 'poll $i', at: DateTime(2026, 1, 2, 4, i));
+      }
+      await store.flush();
+      expect(store.events.length, 3);
+      expect(store.events.first.message, 'poll 5');
 
-    // Survives a restart — this is the whole point (a reboot incident
-    // used to die with the window).
-    final reopened = LogStore(backend: backend, maxEvents: 10);
-    final loaded = await reopened.load();
-    expect(loaded.length, 3);
-    expect(loaded.first.message, 'poll 5');
+      // Survives a restart — this is the whole point (a reboot incident
+      // used to die with the window).
+      final reopened = LogStore(backend: backend, maxEvents: 10);
+      final loaded = await reopened.load();
+      expect(loaded.length, 3);
+      expect(loaded.first.message, 'poll 5');
 
-    // Incident reports want events, not routine progress.
-    expect(
-      notableEvents(store.events).map((e) => e.kind),
-      everyElement(isNot(LogKind.info)),
-    );
-    expect(store.exportText(), contains('[info]'));
+      // Incident reports want events, not routine progress.
+      expect(
+        notableEvents(store.events).map((e) => e.kind),
+        everyElement(isNot(LogKind.info)),
+      );
+      expect(store.exportText(), contains('[info]'));
 
-    // A corrupt payload reads as empty — a broken log never blocks launch.
-    SharedPreferences.setMockInitialValues({logPrefsKey: 'not json'});
-    expect(await const PrefsLogBackend().load(), isEmpty);
+      // A corrupt payload reads as empty — a broken log never blocks launch.
+      SharedPreferences.setMockInitialValues({logPrefsKey: 'not json'});
+      expect(await const PrefsLogBackend().load(), isEmpty);
 
-    // Clearing wipes storage too, so it cannot resurrect on next launch.
-    await store.clear();
-    expect((await reopened.load()), isEmpty);
-  });
+      // Clearing wipes storage too, so it cannot resurrect on next launch.
+      await store.clear();
+      expect((await reopened.load()), isEmpty);
+    },
+  );
 
   test('Stale data is labelled with its real age, never as live', () {
     final last = DateTime(2026, 1, 2, 14, 3);
     // No snapshot at all: nothing to label.
     expect(trustOf(sessionLive: false), DataTrust.unknown);
-    expect(
-      staleBannerText(sessionLive: false, lastAt: null),
-      isEmpty,
-    );
+    expect(staleBannerText(sessionLive: false, lastAt: null), isEmpty);
     // Live session: the poller owns the cadence, no banner.
     expect(trustOf(sessionLive: true, lastAt: last), DataTrust.live);
     expect(staleBannerText(sessionLive: true, lastAt: last), isEmpty);
 
     // Session gone: the numbers stay, but say how old they are.
-    expect(
-      trustOf(sessionLive: false, lastAt: last),
-      DataTrust.cached,
-    );
+    expect(trustOf(sessionLive: false, lastAt: last), DataTrust.cached);
     expect(
       staleBannerText(
         sessionLive: false,
@@ -1387,10 +1378,7 @@ void main() {
 
     final banner = find.byKey(const Key('status-stale-banner'));
     expect(banner, findsOneWidget);
-    expect(
-      find.textContaining('Session lost'),
-      findsAtLeastNWidgets(1),
-    );
+    expect(find.textContaining('Session lost'), findsAtLeastNWidgets(1));
     // The stamp names minutes, not a bare "stale".
     expect(find.textContaining('min ago'), findsOneWidget);
     // The readings are still there — dimmed, not deleted.

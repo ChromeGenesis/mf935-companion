@@ -7,6 +7,7 @@ import 'package:dio_cookie_manager/dio_cookie_manager.dart';
 
 import 'models.dart';
 import 'capability.dart' as cap;
+import 'ussd_reply.dart';
 import 'zte_utils.dart' as zu;
 
 // Compatibility: models + pure helpers moved to dedicated modules, but
@@ -355,7 +356,7 @@ class ZteClient {
       cmds: const ['ussd_data_info'],
       multiData: false,
     );
-    return sanitizeUssdText(
+    return formatUssdReply(
       decodeUcs2Hex(
         status['ussd_data']?.toString() ??
             status['ussd_data_info']?.toString() ??
@@ -421,7 +422,7 @@ class ZteClient {
             multiData: false,
           );
           final decoded = decodeUcs2Hex('${m['ussd_data'] ?? ''}');
-          final text = sanitizeUssdText(decoded);
+          final text = formatUssdReply(decoded);
           // Both texts travel: `text` is what the console renders,
           // `decoded` is what the modem actually said (the UI shows it
           // whenever the sanitizer had to guess).
@@ -494,7 +495,10 @@ class ZteClient {
   /// up to [maxPages]), return the parsed snapshot. Throws on modem
   /// failure. MTN uses *323*4#, Airtel/others use *323*1# — pass the
   /// current provider string via [providerHint] to pick correctly.
-  Future<DataBalance> fetchDataBalance({int maxPages = 3, String? providerHint}) async {
+  Future<DataBalance> fetchDataBalance({
+    int maxPages = 3,
+    String? providerHint,
+  }) async {
     final code = zu.balanceUssdForProvider(providerHint ?? '');
     try {
       await cancelUssd();
@@ -897,8 +901,7 @@ class ZteClient {
       'cipher': cipher,
       'NoForwarding': noForwarding,
       'security_shared_mode': isWpa ? cipher : 'NONE',
-      if (isWpa)
-        'passphrase': base64Encode(utf8.encode(password)),
+      if (isWpa) 'passphrase': base64Encode(utf8.encode(password)),
     };
     final res = await _dio.post('/goform/goform_set_cmd_process', data: data);
     return _okResult(res.data) ?? res.statusCode == 200;
@@ -930,7 +933,8 @@ class ZteClient {
   }
 
   /// Reboot the MiFi. Returns the raw reply (connection will drop).
-  Future<String> reboot() async {    final res = await _dio.post(
+  Future<String> reboot() async {
+    final res = await _dio.post(
       '/goform/goform_set_cmd_process',
       data: {'isTest': 'false', 'goformId': 'REBOOT_DEVICE'},
     );

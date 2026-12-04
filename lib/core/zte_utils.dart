@@ -49,8 +49,7 @@ String normalizeUssd(String raw) {
 }
 
 /// Plausible USSD: *...# with at least one digit, digits/* only inside.
-bool isValidUssd(String code) =>
-    RegExp(r'^\*[0-9*]+#$').hasMatch(code.trim());
+bool isValidUssd(String code) => RegExp(r'^\*[0-9*]+#$').hasMatch(code.trim());
 
 /// Human label for a terminal ussd_write_flag value (stock service.js).
 String ussdFlagLabel(String flag) {
@@ -243,10 +242,7 @@ DateTime? parseModemDate(String? s) {
 /// [store] (1 = device, 0 = SIM). Zeros when the firmware reports
 /// nothing — callers treat total <= 0 as unknown, never as full.
 /// Pure + tested.
-(int used, int total) smsStoreUsage(
-  Map<String, dynamic> capacity,
-  int store,
-) {
+(int used, int total) smsStoreUsage(Map<String, dynamic> capacity, int store) {
   int num(String k) => int.tryParse('${capacity[k] ?? ''}') ?? 0;
   if (store == 1) {
     return (num('sms_nv_rev_total'), num('sms_nv_total'));
@@ -257,12 +253,13 @@ DateTime? parseModemDate(String? s) {
 /// Ids of the [n] oldest messages (numeric id ascending — the modem
 /// hands ids out in arrival order). Pure + tested; drives auto-clean.
 List<String> oldestSmsIds(List<SmsMessage> msgs, int n) {
-  final sorted = [...msgs]..sort((a, b) {
-    final ai = int.tryParse(a.id);
-    final bi = int.tryParse(b.id);
-    if (ai != null && bi != null) return ai.compareTo(bi);
-    return a.id.compareTo(b.id);
-  });
+  final sorted = [...msgs]
+    ..sort((a, b) {
+      final ai = int.tryParse(a.id);
+      final bi = int.tryParse(b.id);
+      if (ai != null && bi != null) return ai.compareTo(bi);
+      return a.id.compareTo(b.id);
+    });
   return sorted.take(n).map((m) => m.id).toList();
 }
 
@@ -289,8 +286,7 @@ String formatDataVolume(double mb) {
 }
 
 /// Raw byte counter -> MB.
-double bytesToMb(dynamic v) =>
-    (double.tryParse('$v') ?? 0) / (1024 * 1024);
+double bytesToMb(dynamic v) => (double.tryParse('$v') ?? 0) / (1024 * 1024);
 
 /// Bytes/sec -> "850 B/s", "1.2 KB/s", "3.4 MB/s".
 String formatRate(double bps) {
@@ -373,7 +369,10 @@ String sanitizeUssdText(String raw) {
   if (raw.isEmpty) return '';
   var s = raw;
   // 2. Double-escaped breaks (literal backslash + n/r) -> newline.
-  s = s.replaceAll('\\r\\n', '\n').replaceAll('\\n', '\n').replaceAll('\\r', '\n');
+  s = s
+      .replaceAll('\\r\\n', '\n')
+      .replaceAll('\\n', '\n')
+      .replaceAll('\\r', '\n');
   // 1. Everything that renders as a break becomes one newline.
   s = s
       .replaceAll('\r\n', '\n')
@@ -389,11 +388,11 @@ String sanitizeUssdText(String raw) {
   );
   // 3. Lost breaks: a ':' glued to the next menu marker. The colon is
   //    kept (it still belongs to the line above), so the repair turns
-  //    "N100:4 10GB" into "N100:\n4 10GB". Skipped for clock/date
-  //    shapes (05:09:18) and for spaced "Key: value" text.
+  //    "N100:4 10GB" into "N100:\n4 10GB". A clock/date colon
+  //    ("05:09:18") is not a menu break, even at end of line.
   s = s.replaceAllMapped(
-    RegExp(r'(?<!\s):(?=[0-9*])(?![0-9]{2}\D)'),
-    (_) => ':\n',
+    RegExp(r'(?<!\s):(?=[0-9*])'),
+    (m) => _isClockColon(s, m.start) ? ':' : ':\n',
   );
   // 5. Strip the remaining control characters a modem can emit; they
   //    render as tofu boxes otherwise.
@@ -406,6 +405,30 @@ String sanitizeUssdText(String raw) {
       .replaceAll(RegExp(r'\n{3,}'), '\n\n')
       .replaceAll(RegExp(r'[ \t]+\n'), '\n');
   return s.trim();
+}
+
+/// True when [colon] sits inside a clock-like `H:MM` or `HH:MM:SS`
+/// shape. A USSD menu break is "N100:4"; a clock is "05:09:18". The
+/// difference is two digits on both sides, not one digit on the right.
+bool _isClockColon(String text, int colon) {
+  bool digit(int i) {
+    final c = text.codeUnitAt(i);
+    return c >= 0x30 && c <= 0x39;
+  }
+
+  var start = colon;
+  var left = 0;
+  while (start > 0 && left < 2 && digit(start - 1)) {
+    start--;
+    left++;
+  }
+  if (left == 0) return false;
+  if (start > 0 && digit(start - 1)) return false;
+  // Need two digits after the colon, and not a third.
+  if (colon + 2 >= text.length) return false;
+  if (!digit(colon + 1) || !digit(colon + 2)) return false;
+  if (colon + 3 < text.length && digit(colon + 3)) return false;
+  return true;
 }
 
 const _gsm7 = {

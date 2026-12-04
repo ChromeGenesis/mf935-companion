@@ -1,7 +1,8 @@
 library;
 
 /// Saved USSD shortcuts domain (SSOT): model, persistence, CRUD dialog,
-/// the saved-codes chip row and the persisted session history.
+/// the saved-codes chip row, and the legacy history model (the console
+/// no longer writes or shows it; [purgeUssdHistory] clears old data).
 /// Stateless apart from the dialog form — [UssdTab] owns the send flow;
 /// this module owns everything "saved".
 import 'dart:convert';
@@ -251,16 +252,13 @@ class UssdHistoryEntry {
     if (hasRaw) 'raw': rawReply,
   };
 
-  factory UssdHistoryEntry.fromJson(Map<String, dynamic> j) =>
-      UssdHistoryEntry(
-        request: '${j['request'] ?? ''}',
-        reply: '${j['reply'] ?? ''}',
-        ok: j['ok'] == true,
-        at: DateTime.fromMillisecondsSinceEpoch(
-          (j['at'] as num?)?.toInt() ?? 0,
-        ),
-        rawReply: '${j['raw'] ?? ''}',
-      );
+  factory UssdHistoryEntry.fromJson(Map<String, dynamic> j) => UssdHistoryEntry(
+    request: '${j['request'] ?? ''}',
+    reply: '${j['reply'] ?? ''}',
+    ok: j['ok'] == true,
+    at: DateTime.fromMillisecondsSinceEpoch((j['at'] as num?)?.toInt() ?? 0),
+    rawReply: '${j['raw'] ?? ''}',
+  );
 }
 
 /// Load persisted history (newest first; empty on none/corrupt).
@@ -287,6 +285,13 @@ Future<void> saveUssdHistory(List<UssdHistoryEntry> history) async {
   );
 }
 
+/// Delete any history left by an older build. The console no longer
+/// stores or shows transactions, so the data would only sit on disk.
+Future<void> purgeUssdHistory() async {
+  final prefs = await SharedPreferences.getInstance();
+  await prefs.remove(_historyKey);
+}
+
 /// Prepend a new entry, capped.
 List<UssdHistoryEntry> pushUssdHistory(
   List<UssdHistoryEntry> history,
@@ -303,10 +308,9 @@ List<UssdHistoryEntry> pushUssdHistory(
 class SavedUssdSection extends StatelessWidget {
   final List<UssdSaved> saved;
   final bool busy;
-  final ValueChanged<String> onPickCode;
 
-  /// Called when a saved entry itself is picked (the tab decides whether
-  /// that means "recall" or "run this script").
+  /// Called when a saved entry is picked. The tab decides whether that
+  /// means "recall this code" or "run this script".
   final ValueChanged<UssdSaved> onPickSaved;
 
   final VoidCallback onAdd;
@@ -317,7 +321,6 @@ class SavedUssdSection extends StatelessWidget {
     super.key,
     required this.saved,
     required this.busy,
-    required this.onPickCode,
     required this.onPickSaved,
     required this.onAdd,
     required this.onEdit,
@@ -329,15 +332,15 @@ class SavedUssdSection extends StatelessWidget {
     final c = context.zc;
     return SizedBox(
       // One line of chips, ever. Chips scroll sideways instead.
-      height: 34,
+      height: 42,
       child: Row(
         children: [
-          Icon(Icons.bookmark_border, size: 14, color: c.textMuted),
+          Icon(Icons.bookmark_border, size: 15, color: c.textMuted),
           const SizedBox(width: 8),
           Expanded(
             child: saved.isEmpty
                 ? Text(
-                    'Sent codes are remembered here',
+                    'Dialed codes appear here',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(color: c.textMuted, fontSize: 11.5),
@@ -355,10 +358,7 @@ class SavedUssdSection extends StatelessWidget {
                         child: _SavedChip(
                           saved: s,
                           busy: busy,
-                          onTap: () {
-                            onPickSaved(s);
-                            onPickCode(s.code);
-                          },
+                          onTap: () => onPickSaved(s),
                           onLongPress: () => onEdit(s),
                           onDelete: () => onRemoveConfirm(s.code),
                         ),
@@ -366,13 +366,18 @@ class SavedUssdSection extends StatelessWidget {
                     },
                   ),
           ),
-          const SizedBox(width: 4),
-          InkWell(
-            borderRadius: BorderRadius.circular(8),
-            onTap: busy ? null : onAdd,
-            child: Padding(
-              padding: const EdgeInsets.all(4),
-              child: Icon(Icons.add, size: 16, color: c.accentText),
+          const SizedBox(width: 6),
+          Material(
+            color: c.accent.withAlpha(26),
+            shape: CircleBorder(side: BorderSide(color: c.chipBorder)),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              key: const Key('ussd-saved-add'),
+              onTap: busy ? null : onAdd,
+              child: Padding(
+                padding: const EdgeInsets.all(8),
+                child: Icon(Icons.add, size: 16, color: c.accentText),
+              ),
             ),
           ),
         ],
@@ -400,64 +405,77 @@ class _SavedChip extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.zc;
     final hasLabel = saved.label.trim().isNotEmpty;
-    return InkWell(
-      borderRadius: BorderRadius.circular(999),
-      onTap: busy ? null : onTap,
-      onLongPress: busy ? null : onLongPress,
-      child: Container(
-        padding: const EdgeInsets.only(left: 10, right: 3, top: 3, bottom: 3),
-        decoration: BoxDecoration(
-          color: c.accent.withAlpha(26),
-          borderRadius: BorderRadius.circular(999),
-          border: Border.all(color: c.accent.withAlpha(70)),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              hasLabel ? saved.label.trim() : saved.code,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: c.textPrimary,
-                fontSize: 11.5,
-                fontWeight: hasLabel ? FontWeight.w700 : FontWeight.w500,
-                fontFeatures: hasLabel
-                    ? null
-                    : const [FontFeature.tabularFigures()],
-              ),
-            ),
-            if (saved.isMultiStep) ...[
-              const SizedBox(width: 4),
-              Text(
-                '→${saved.steps.map((s) => UssdShortcut.looksLikePin(s) ? '••••' : s).join('→')}',
-                style: TextStyle(
+    final steps = saved.steps
+        .map((s) => UssdShortcut.looksLikePin(s) ? '••••' : s)
+        .join('→');
+    return Material(
+      color: c.accent.withAlpha(26),
+      shape: StadiumBorder(side: BorderSide(color: c.accent.withAlpha(70))),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: busy ? null : onTap,
+        onLongPress: busy ? null : onLongPress,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 34),
+          child: Padding(
+            padding: const EdgeInsets.only(left: 10, right: 2),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  saved.isMultiStep
+                      ? Icons.bolt_rounded
+                      : Icons.bookmark_border_rounded,
+                  size: 12,
                   color: c.accentText,
-                  fontSize: 10.5,
-                  fontWeight: FontWeight.w700,
                 ),
-              ),
-            ],
-            if (hasLabel) ...[
-              const SizedBox(width: 4),
-              Text(
-                saved.code,
-                style: TextStyle(
-                  color: c.textMuted,
-                  fontSize: 10.5,
-                  fontFeatures: const [FontFeature.tabularFigures()],
+                const SizedBox(width: 5),
+                Text(
+                  hasLabel ? saved.label.trim() : saved.code,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: c.textPrimary,
+                    fontSize: 12,
+                    fontWeight: hasLabel ? FontWeight.w700 : FontWeight.w500,
+                    fontFeatures: hasLabel
+                        ? null
+                        : const [FontFeature.tabularFigures()],
+                  ),
                 ),
-              ),
-            ],
-            InkWell(
-              onTap: busy ? null : onDelete,
-              borderRadius: BorderRadius.circular(999),
-              child: Padding(
-                padding: const EdgeInsets.all(3),
-                child: Icon(Icons.close, size: 12, color: c.textMuted),
-              ),
+                if (saved.isMultiStep) ...[
+                  const SizedBox(width: 4),
+                  Text(
+                    '→$steps',
+                    style: TextStyle(
+                      color: c.accentText,
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ],
+                if (hasLabel) ...[
+                  const SizedBox(width: 5),
+                  Text(
+                    saved.code,
+                    style: TextStyle(
+                      color: c.textMuted,
+                      fontSize: 10.5,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ],
+                InkResponse(
+                  onTap: busy ? null : onDelete,
+                  radius: 14,
+                  child: Padding(
+                    padding: const EdgeInsets.all(5),
+                    child: Icon(Icons.close, size: 13, color: c.textMuted),
+                  ),
+                ),
+              ],
             ),
-          ],
+          ),
         ),
       ),
     );
@@ -479,8 +497,8 @@ Future<UssdSaved?> showUssdSavedDialog(
       insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
       child: GlassModal(
         icon: existing == null ? Icons.add : Icons.edit_outlined,
-        title: existing == null ? 'Save USSD code' : 'Edit saved code',
-        subtitle: 'Shortcut stays on this device.',
+        title: existing == null ? 'Save USSD shortcut' : 'Edit shortcut',
+        subtitle: 'Stays on this device, never leaves it.',
         body: _UssdForm(existing: existing),
       ),
     ),
@@ -539,9 +557,13 @@ class _UssdFormState extends State<_UssdForm> {
   @override
   Widget build(BuildContext context) {
     // No error chrome: Save stays disabled until the code is dialable.
-    final valid = ZteClient.isValidUssd(ZteClient.normalizeUssd(
-      _codeCtrl.text,
-    ));
+    final c = context.zc;
+    final code = ZteClient.normalizeUssd(_codeCtrl.text);
+    final valid = ZteClient.isValidUssd(code);
+    final steps = UssdShortcut.parseSteps(_stepsCtrl.text);
+    final flow = valid
+        ? [code, ...steps.map((s) => s.trim())].join(' \u2192 ')
+        : '';
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -550,9 +572,23 @@ class _UssdFormState extends State<_UssdForm> {
           controller: _codeCtrl,
           focusNode: _codeFocus,
           keyboardType: TextInputType.phone,
-          decoration: const InputDecoration(
+          decoration: InputDecoration(
             labelText: 'USSD code',
+            hintText: '*312#',
+            helperText: 'Starts with * and ends with #.',
             isDense: true,
+            prefixIcon: Icon(Icons.dialpad, size: 17, color: c.textMuted),
+            prefixIconConstraints: const BoxConstraints(
+              minWidth: 38,
+              minHeight: 38,
+            ),
+            suffixIcon: valid
+                ? Icon(Icons.check_circle, size: 16, color: c.live)
+                : null,
+            suffixIconConstraints: const BoxConstraints(
+              minWidth: 34,
+              minHeight: 34,
+            ),
           ),
           onChanged: (_) => setState(() {}),
           onSubmitted: (_) => _submit(),
@@ -561,8 +597,8 @@ class _UssdFormState extends State<_UssdForm> {
         TextField(
           controller: _labelCtrl,
           decoration: const InputDecoration(
-            labelText: 'Label (optional)',
-            hintText: 'e.g. "My MTN balance"',
+            labelText: 'Name (optional)',
+            hintText: 'e.g. My data balance',
             isDense: true,
           ),
           onSubmitted: (_) => _submit(),
@@ -572,12 +608,50 @@ class _UssdFormState extends State<_UssdForm> {
           controller: _stepsCtrl,
           keyboardType: TextInputType.text,
           decoration: const InputDecoration(
-            labelText: 'Menu steps (optional)',
-            hintText: 'e.g. 3, 1 — answered in order after the menu opens',
+            labelText: 'Menu answers (optional)',
+            hintText: 'e.g. 3, 1',
+            helperText: 'Typed in order once the menu opens.',
             isDense: true,
           ),
+          onChanged: (_) => setState(() {}),
           onSubmitted: (_) => _submit(),
         ),
+        if (flow.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            decoration: BoxDecoration(
+              color: c.chip,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: c.borderSubtle),
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  steps.isEmpty
+                      ? Icons.bookmark_border_rounded
+                      : Icons.bolt_rounded,
+                  size: 14,
+                  color: c.accentText,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    flow,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: c.textPrimary,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
         const SizedBox(height: 14),
         Row(
           mainAxisAlignment: MainAxisAlignment.end,
