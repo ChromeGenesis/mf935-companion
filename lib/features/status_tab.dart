@@ -6,7 +6,6 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'status_cards.dart';
-import 'scout_card.dart';
 import 'internet_check_card.dart';
 import '../core/dialogs.dart';
 import '../core/reachability.dart';
@@ -419,14 +418,6 @@ class StatusTabState extends State<StatusTab> {
           log: widget.log,
           // Lets each run record the radio conditions at both ends.
           client: widget.client,
-        ),
-        const SizedBox(height: 10),
-        // Scout measures the radio from wherever the MiFi is put, so it
-        // sits with the other measurement tool rather than in Settings.
-        NetworkScoutCard(
-          client: widget.client,
-          connected: widget.connected,
-          log: widget.log,
         ),
       ],
     );

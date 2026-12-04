@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'monitor_modes.dart';
 import 'notifications.dart';
+import 'usage_history.dart';
 import 'zte_client.dart';
 
 /// Periodic poller: one status GET per [interval], native toasts for the
@@ -129,13 +130,12 @@ class ZtePoller {
     final tx = ZteClient.bytesToMb(status['monthly_tx_bytes'] ?? '0');
     final usedMb = rx + tx;
 
-    // Usage ledger feed — parse-guarded (see [onUsage]).
-    final rxRaw = '${status['monthly_rx_bytes'] ?? ''}';
-    final txRaw = '${status['monthly_tx_bytes'] ?? ''}';
-    if (rxRaw.isNotEmpty || txRaw.isNotEmpty) {
-      final rxMb = ZteClient.bytesToMb(rxRaw);
-      final txMb = ZteClient.bytesToMb(txRaw);
-      onUsage?.call(rxMb + txMb, rxMb, txMb);
+    // Usage ledger feed — strict parse guard. A half-read or garbled
+    // counter must never reach the ledger: it looks exactly like a
+    // rollover and would archive a phantom month mid-cycle.
+    final usageSample = UsageHistory.parseMonthlyUsage(status);
+    if (usageSample != null) {
+      onUsage?.call(usageSample.$1, usageSample.$2, usageSample.$3);
     }
 
     // Battery sample for the health/drain readout (best-effort).

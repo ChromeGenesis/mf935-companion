@@ -449,7 +449,7 @@ class _SmsTabState extends State<SmsTab> {
       onUnreadOnlyChanged: (v) => setState(() => _unreadOnly = v),
       groups: groups,
       filteredCount: filtered.length,
-      collapseLabel: anyOpen ? 'collapse all' : 'expand all',
+      collapseLabel: anyOpen ? 'Collapse all' : 'Expand all',
       onToggleCollapseAll: () => setState(() {
         // Toggle: collapse all if any expanded, else expand.
         _expanded.clear();
@@ -495,7 +495,7 @@ class _SmsTabState extends State<SmsTab> {
               Expanded(
                 flex: 7,
                 child: GlassCard(
-                  padding: const EdgeInsets.all(14),
+                  padding: const EdgeInsets.all(16),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -527,7 +527,7 @@ class _SmsTabState extends State<SmsTab> {
           child: Column(
             children: [
               GlassCard(
-                padding: const EdgeInsets.all(14),
+                padding: const EdgeInsets.all(16),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,

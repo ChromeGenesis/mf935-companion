@@ -22,7 +22,6 @@ class AppSidebar extends StatelessWidget {
     (Icons.dashboard_outlined, Icons.dashboard, 'Status'),
     (Icons.sms_outlined, Icons.sms, 'SMS'),
     (Icons.dialpad_outlined, Icons.dialpad, 'USSD'),
-    (Icons.query_stats_outlined, Icons.query_stats, 'Usage'),
     (Icons.info_outline, Icons.info, 'Info'),
     (Icons.settings_outlined, Icons.settings, 'Settings'),
   ];

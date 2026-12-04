@@ -304,16 +304,24 @@ class Ndt7Runner {
         }
         lastUs = DateTime.now().microsecondsSinceEpoch;
         final elapsed = sw.elapsedMicroseconds / 1e6;
+        // Live upload must use the server's TCP counters. The client
+        // enqueue rate measures how fast Dart fills the socket buffer,
+        // not the network: on a slow uplink it can read hundreds of
+        // MB/s while the server receives ~1 MB/s. Zero until the server
+        // has sent two measurements; the UI then shows progress instead
+        // of an invented rate.
         onProgress(
           (elapsed / ndt7TestDuration.inSeconds).clamp(0.0, 1.0),
-          ndt7ClientThroughputBps(sent, firstUs, lastUs),
+          ndt7UploadThroughputBps(snapshots),
         );
         await Future<void>.delayed(Duration.zero);
       }
     } finally {
       await ws.close();
       try {
-        await ws.done.timeout(const Duration(seconds: 5));
+        // The send window is over; don't make the user wait for a
+        // graceful close handshake. The TCP snapshots already landed.
+        await ws.done.timeout(const Duration(seconds: 2));
       } catch (_) {
         // Server may already be gone — snapshots are what matter.
       }

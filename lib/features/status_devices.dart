@@ -43,162 +43,185 @@ class DevicesCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.zc;
     return GlassCard(
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
           Row(
             children: [
-              Expanded(
-                child: Text(
-                  'CONNECTED DEVICES',
-                  style: TextStyle(
-                    color: c.textMuted,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: 1.6,
-                  ),
-                ),
-              ),
               Text(
-                '${devices.length} connected',
+                'DEVICES',
                 style: TextStyle(
-                  color: c.textSecondary,
-                  fontSize: 11.5,
-                  fontFeatures: const [FontFeature.tabularFigures()],
+                  color: c.textMuted,
+                  fontSize: 10,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 1.4,
                 ),
               ),
-              const SizedBox(width: 8),
-              if (devicesAt != null)
-                Padding(
-                  padding: const EdgeInsets.only(right: 4),
-                  child: Text(
-                    timeAgo(devicesAt!),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: c.textMuted, fontSize: 11.5),
+              const Spacer(),
+              if (devices.isNotEmpty)
+                Text(
+                  '${devices.length} online',
+                  style: TextStyle(color: c.textMuted, fontSize: 10.5),
+                ),
+              const SizedBox(width: 2),
+              if (busy && devices.isNotEmpty)
+                const Padding(
+                  padding: EdgeInsets.all(10),
+                  child: SizedBox(
+                    width: 13,
+                    height: 13,
+                    child: CircularProgressIndicator(strokeWidth: 2),
                   ),
+                )
+              else
+                IconButton(
+                  tooltip: devicesAt == null
+                      ? 'Refresh devices'
+                      : 'Updated ${timeAgo(devicesAt!)} · refresh',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: !connected || busy ? null : onRefresh,
+                  icon: Icon(Icons.refresh, color: c.accentText, size: 18),
                 ),
-              IconButton(
-                tooltip: 'Refresh clients',
-                onPressed: !connected || busy ? null : onRefresh,
-                icon: Icon(Icons.refresh, color: c.accentText, size: 19),
-              ),
             ],
           ),
           if (busy && devices.isEmpty)
             const Padding(
-              padding: EdgeInsets.all(10),
+              padding: EdgeInsets.all(14),
               child: Center(child: CircularProgressIndicator()),
             )
           else if (devices.isEmpty)
             Padding(
-              padding: const EdgeInsets.symmetric(vertical: 6),
-              child: Text(
-                'No stations reported — nothing is connected over WiFi.',
-                style: TextStyle(color: c.textMuted, fontSize: 12.5),
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              child: Row(
+                children: [
+                  Icon(Icons.wifi_off, size: 15, color: c.textMuted),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'No devices connected right now.',
+                      style: TextStyle(color: c.textMuted, fontSize: 12),
+                    ),
+                  ),
+                ],
               ),
             )
           else
-            // Fully expanded: every client visible, no scroll cap. The
-            // card lives inside the scroll view, so length is free.
-            Column(
-              children: [
-                for (var index = 0; index < devices.length; index++)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 5),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 8,
-                      ),
-                      decoration: BoxDecoration(
-                        color: c.chip,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: c.borderSubtle),
-                      ),
-                      child: Row(
-                        children: [
-                          Container(
-                            width: 30,
-                            height: 30,
-                            decoration: BoxDecoration(
-                              color: c.accent.withAlpha(26),
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            child: Icon(
-                              Icons.devices_outlined,
-                              size: 16,
-                              color: c.accentText,
-                            ),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Text(
-                                  displayName(devices[index]),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    color: c.textPrimary,
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                                Row(
-                                  children: [
-                                    MetaRow(
-                                      icon: Icons.router_outlined,
-                                      text: devices[index].ip,
-                                    ),
-                                    if (devices[index].mac.isNotEmpty) ...[
-                                      const SizedBox(width: 8),
-                                      MetaRow(
-                                        icon: Icons.lan_outlined,
-                                        text: devices[index].mac,
-                                      ),
-                                    ],
-                                    if (devices[index].connectedAt != null) ...[
-                                      const SizedBox(width: 8),
-                                      MetaRow(
-                                        icon: Icons.schedule_outlined,
-                                        text:
-                                            'joined ${timeAgo(devices[index].connectedAt!)}',
-                                      ),
-                                    ],
-                                  ],
-                                ),
-                              ],
-                            ),
-                          ),
-                          // Rename on the modem — the same alias the
-                          // stock web UI shows and edits.
-                          IconButton(
-                            tooltip: 'Rename device',
-                            visualDensity: VisualDensity.compact,
-                            onPressed:
-                                !connected || devices[index].mac.isEmpty
-                                ? null
-                                : () => onRename?.call(devices[index]),
-                            icon: Icon(
-                              Icons.edit_outlined,
-                              size: 15,
-                              color: c.textMuted,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-              ],
-            ),
+            for (var i = 0; i < devices.length; i++) ...[
+              if (i > 0) Divider(color: c.borderSubtle, height: 1),
+              _DeviceRow(
+                device: devices[i],
+                name: displayName(devices[i], aliases: aliases),
+                connected: connected,
+                onRename: onRename,
+              ),
+            ],
         ],
       ),
     );
+  }
+}
+
+class _DeviceRow extends StatelessWidget {
+  final AttachedDevice device;
+  final String name;
+  final bool connected;
+  final ValueChanged<AttachedDevice>? onRename;
+
+  const _DeviceRow({
+    required this.device,
+    required this.name,
+    required this.connected,
+    this.onRename,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.zc;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 10),
+      child: Row(
+        children: [
+          Container(
+            width: 34,
+            height: 34,
+            decoration: BoxDecoration(
+              color: c.chip,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: c.borderSubtle),
+            ),
+            child: Icon(
+              _deviceIcon(name),
+              size: 16,
+              color: c.accentText,
+            ),
+          ),
+          const SizedBox(width: 11),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: c.textPrimary,
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 2,
+                  children: [
+                    MetaRow(icon: Icons.router_outlined, text: device.ip),
+                    if (device.mac.isNotEmpty)
+                      MetaRow(icon: Icons.lan_outlined, text: device.mac),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          IconButton(
+            tooltip: 'Rename device',
+            visualDensity: VisualDensity.compact,
+            onPressed: !connected || device.mac.isEmpty
+                ? null
+                : () => onRename?.call(device),
+            icon: Icon(
+              Icons.edit_outlined,
+              size: 15,
+              color: c.textMuted,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  IconData _deviceIcon(String label) {
+    final n = label.toLowerCase();
+    if (n.contains('pc') ||
+        n.contains('desktop') ||
+        n.contains('laptop') ||
+        n.contains('macbook')) {
+      return Icons.laptop_mac;
+    }
+    if (n.contains('galaxy') ||
+        n.contains('phone') ||
+        n.contains('iphone') ||
+        n.contains('pixel') ||
+        n.contains('redmi') ||
+        n.contains('s20')) {
+      return Icons.smartphone;
+    }
+    if (n.contains('ipad') || n.contains('tab')) return Icons.tablet_mac;
+    if (n.contains('tv')) return Icons.tv;
+    return Icons.devices_other;
   }
 }
 
@@ -223,26 +246,24 @@ class MetaRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.zc;
-    return Flexible(
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 11, color: c.textMuted),
-          const SizedBox(width: 3),
-          Flexible(
-            child: Text(
-              text,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: c.textMuted,
-                fontSize: 10.5,
-                fontFeatures: const [FontFeature.tabularFigures()],
-              ),
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, size: 11, color: c.textMuted),
+        const SizedBox(width: 3),
+        Flexible(
+          child: Text(
+            text,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: c.textMuted,
+              fontSize: 10.5,
+              fontFeatures: const [FontFeature.tabularFigures()],
             ),
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 }

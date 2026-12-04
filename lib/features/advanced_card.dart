@@ -152,6 +152,25 @@ class _AdvancedCardState extends State<AdvancedCard> {
     }
   }
 
+  Future<void> _saveBackupFile() async {
+    try {
+      final path = await saveBackupToFile();
+      widget.log('backup saved to $path');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Saved to ${path.split('/').last}')),
+        );
+      }
+    } catch (e) {
+      widget.log('backup file save failed: $e');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Save failed: $e')),
+        );
+      }
+    }
+  }
+
   Future<void> _importBackup() async {
     final raw = await showGlassModal<String>(
       context,
@@ -484,9 +503,10 @@ class _AdvancedCardState extends State<AdvancedCard> {
             ),
             _sectionTitle(c, 'Backup & restore'),
             Text(
-              'Plaintext JSON on your clipboard — includes station names '
-              'and history, never the admin password. Encrypted backup '
-              'needs a crypto dependency and is not claimed here.',
+              'Plaintext JSON — includes the usage ledger, station names '
+              'and history, never the admin password. Save to file to pull '
+              'it off the device before any changes. Encrypted backup needs '
+              'a crypto dependency and is not claimed here.',
               style: TextStyle(color: c.textMuted, fontSize: 11.5),
             ),
             const SizedBox(height: 6),
@@ -508,6 +528,15 @@ class _AdvancedCardState extends State<AdvancedCard> {
                   ),
                 ),
               ],
+            ),
+            const SizedBox(height: 8),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed: _saveBackupFile,
+                icon: const Icon(Icons.save_alt_outlined, size: 15),
+                label: const Text('Save backup to file'),
+              ),
             ),
           ],
         ],

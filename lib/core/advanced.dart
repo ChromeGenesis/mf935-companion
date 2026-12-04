@@ -4,15 +4,16 @@ library;
 /// diagnostics, read-only capability discovery, safe scheduled
 /// reboot, loopback read-only API, and plaintext backup/restore.
 ///
-/// Deliberately NOT here: room heatmaps and Scout-session compare —
-/// both need Phase 1 spot data, which doesn't exist yet. No dead UI
-/// is shipped for them; see [todo.md] ordering.
+/// Deliberately NOT here: room heatmaps — they need per-room data,
+/// which doesn't exist yet. No dead UI is shipped for them; see
+/// [todo.md] ordering.
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'incident_report.dart';
+import 'platform.dart';
 import 'speed_history.dart';
 import 'usage_history.dart';
 
@@ -390,6 +391,16 @@ const backupKeys = <String>[
   'ussd_draft_v1',
   'ussd_history_v1',
   'sms_autoclean_off',
+  // Usage ledger + the one-time safety snapshot + the alert line and
+  // plan that sit beside it. Without these, "Export" lost exactly the
+  // history people most wanted to keep.
+  'usage_history_v1',
+  'usage_history_safety_v1',
+  'usage_alert_mb',
+  'data_plan_v1',
+  'connection_timeline_v1',
+  'session_log_v1',
+  'theme_accent',
 ];
 
 /// Export included prefs as versioned JSON. Pure I/O, tested decode.
@@ -397,10 +408,14 @@ Future<String> buildBackup() async {
   final prefs = await SharedPreferences.getInstance();
   final data = <String, String>{};
   for (final k in backupKeys) {
-    final v = prefs.getString(k);
-    if (v != null) data[k] = v;
-    final b = prefs.getBool(k);
-    if (b != null && v == null) data[k] = b ? 'bool:true' : 'bool:false';
+    final v = prefs.get(k);
+    if (v is String) {
+      data[k] = v;
+    } else if (v is bool) {
+      data[k] = v ? 'bool:true' : 'bool:false';
+    } else if (v is num) {
+      data[k] = 'num:$v';
+    }
   }
   return const JsonEncoder.withIndent('  ').convert({
     'app': 'MiFi Companion backup',
@@ -408,6 +423,28 @@ Future<String> buildBackup() async {
     'at': DateTime.now().toIso8601String(),
     'data': data,
   });
+}
+
+/// App-specific external directory on Android: shell-readable via adb
+/// without root, no storage permission needed. Desktop writes next to
+/// the project so the file is easy to find.
+const backupDirAndroid =
+    '/storage/emulated/0/Android/data/com.genesis.mificompanion/files';
+
+/// Write the plaintext backup to a file and return its path. Kept as a
+/// separate action from clipboard copy so a backup can actually be
+/// pulled off a device (adb pull / file manager) before any changes.
+Future<String> saveBackupToFile() async {
+  final raw = await buildBackup();
+  final dir = Directory(isDesktop ? Directory.current.path : backupDirAndroid);
+  if (!await dir.exists()) await dir.create(recursive: true);
+  final stamp = DateTime.now()
+      .toIso8601String()
+      .replaceAll(':', '-')
+      .replaceAll('.', '-');
+  final file = File('${dir.path}/mf935_backup_$stamp.json');
+  await file.writeAsString(raw);
+  return file.path;
 }
 
 /// Validate + apply a backup. Returns the restored key count.
@@ -433,6 +470,15 @@ Future<int> restoreBackup(String raw) async {
     if (v is! String) continue;
     if (v == 'bool:true' || v == 'bool:false') {
       await prefs.setBool(k, v == 'bool:true');
+    } else if (v.startsWith('num:')) {
+      final raw = v.substring(4);
+      final n = num.tryParse(raw);
+      if (n == null) continue;
+      if (raw.contains('.') || raw.contains('e') || raw.contains('E')) {
+        await prefs.setDouble(k, n.toDouble());
+      } else {
+        await prefs.setInt(k, n.toInt());
+      }
     } else {
       await prefs.setString(k, v);
     }

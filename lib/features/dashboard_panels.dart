@@ -38,7 +38,7 @@ class ConnectionPanel extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.zc;
     return GlassCard(
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
@@ -74,8 +74,8 @@ class ConnectionPanel extends StatelessWidget {
                     cooldownLeft > 0
                         ? 'Wait ${cooldownLeft}s'
                         : connected
-                        ? 'Re-login'
-                        : 'Login & poll',
+                        ? 'Log in again'
+                        : 'Log in',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
@@ -139,7 +139,7 @@ class DiagnosticsPanel extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.zc;
     return GlassCard(
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.all(14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -152,9 +152,9 @@ class DiagnosticsPanel extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: c.textMuted,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: 1.2,
+                    fontSize: 10,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 1.4,
                   ),
                 ),
               ),
@@ -162,7 +162,7 @@ class DiagnosticsPanel extends StatelessWidget {
                 InkWell(
                   onTap: onExport,
                   child: Text(
-                    'export',
+                    'Export',
                     style: TextStyle(color: c.accentText, fontSize: 11.5),
                   ),
                 ),
@@ -171,7 +171,7 @@ class DiagnosticsPanel extends StatelessWidget {
                 InkWell(
                   onTap: onTestAlert,
                   child: Text(
-                    'test alert',
+                    'Test alert',
                     style: TextStyle(color: c.accentText, fontSize: 11.5),
                   ),
                 ),
@@ -179,7 +179,7 @@ class DiagnosticsPanel extends StatelessWidget {
               InkWell(
                 onTap: onClear,
                 child: Text(
-                  'clear',
+                  'Clear',
                   style: TextStyle(color: c.textMuted, fontSize: 11.5),
                 ),
               ),

@@ -533,76 +533,64 @@ class _SettingsSectionState extends State<_SettingsSection> {
   @override
   Widget build(BuildContext context) {
     final c = context.zc;
-    return GlassCard(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          InkWell(
-            onTap: () => setState(() => _expanded = !_expanded),
-            borderRadius: BorderRadius.circular(10),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 10),
-              child: Row(
-                children: [
-                  Container(
-                    width: 32,
-                    height: 32,
-                    decoration: BoxDecoration(
-                      color: c.accent.withAlpha(26),
-                      borderRadius: BorderRadius.circular(9),
-                      border: Border.all(color: c.accent.withAlpha(80)),
-                    ),
-                    child: Icon(widget.icon, size: 16, color: c.accentText),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      widget.title,
-                      style: TextStyle(
-                        color: c.textPrimary,
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w700,
-                      ),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        InkWell(
+          onTap: () => setState(() => _expanded = !_expanded),
+          borderRadius: BorderRadius.circular(10),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 10),
+            child: Row(
+              children: [
+                Icon(widget.icon, size: 18, color: c.accentText),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    widget.title,
+                    style: TextStyle(
+                      color: c.textPrimary,
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w700,
                     ),
                   ),
-                  AnimatedRotation(
-                    turns: _expanded ? 0.5 : 0,
-                    duration: const Duration(milliseconds: 160),
-                    child: Icon(
-                      Icons.expand_more,
-                      size: 19,
-                      color: c.textMuted,
-                    ),
+                ),
+                AnimatedRotation(
+                  turns: _expanded ? 0.5 : 0,
+                  duration: const Duration(milliseconds: 160),
+                  child: Icon(
+                    Icons.expand_more,
+                    size: 19,
+                    color: c.textMuted,
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
           ),
-          AnimatedCrossFade(
-            duration: const Duration(milliseconds: 180),
-            sizeCurve: Curves.easeOut,
-            crossFadeState: _expanded
-                ? CrossFadeState.showSecond
-                : CrossFadeState.showFirst,
-            firstChild: const SizedBox(width: double.infinity, height: 0),
-            secondChild: Padding(
-              padding: const EdgeInsets.only(top: 4, bottom: 12),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  for (var i = 0; i < widget.children.length; i++) ...[
-                    if (i > 0) const SizedBox(height: 10),
-                    widget.children[i],
-                  ],
+        ),
+        AnimatedCrossFade(
+          duration: const Duration(milliseconds: 180),
+          sizeCurve: Curves.easeOut,
+          crossFadeState: _expanded
+              ? CrossFadeState.showSecond
+              : CrossFadeState.showFirst,
+          firstChild: const SizedBox(width: double.infinity, height: 0),
+          secondChild: Padding(
+            padding: const EdgeInsets.only(top: 2, bottom: 8),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (var i = 0; i < widget.children.length; i++) ...[
+                  if (i > 0) const SizedBox(height: 10),
+                  widget.children[i],
                 ],
-              ),
+              ],
             ),
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 }
@@ -631,7 +619,7 @@ class _BalanceRawLog extends StatelessWidget {
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                 child: Text(
-                  'clear',
+                  'Clear',
                   style: TextStyle(color: c.textMuted, fontSize: 11.5),
                 ),
               ),
@@ -640,10 +628,7 @@ class _BalanceRawLog extends StatelessWidget {
         ),
         if (lines.isEmpty)
           Text(
-            'No raw replies yet — every balance dial (MTN *323*4#, '
-            'Airtel *323*1#) is archived here, '
-            'full modem text, newest first. The Status card shows only '
-            'parsed results.',
+            'Balance replies appear here.',
             style: TextStyle(color: c.textMuted, fontSize: 12),
           )
         else ...[
@@ -738,7 +723,7 @@ class _AppearanceCard extends StatelessWidget {
       ],
     );
     return GlassCard(
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.all(16),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,

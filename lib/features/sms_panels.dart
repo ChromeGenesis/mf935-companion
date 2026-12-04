@@ -65,16 +65,16 @@ class SmsInboxHeader extends StatelessWidget {
               'INBOX',
               style: TextStyle(
                 color: c.textMuted,
-                fontSize: 11,
-                fontWeight: FontWeight.w700,
-                letterSpacing: 1.6,
+                fontSize: 10,
+                fontWeight: FontWeight.w800,
+                letterSpacing: 1.4,
               ),
             ),
             if (selectedCount > 0)
               Padding(
                 padding: const EdgeInsets.only(left: 8),
                 child: Text(
-                  '$selectedCount picked',
+                  '$selectedCount selected',
                   style: TextStyle(
                     color: c.accentText,
                     fontSize: 11,
@@ -98,30 +98,39 @@ class SmsInboxHeader extends StatelessWidget {
             const Spacer(),
             IconButton(
               tooltip: allSelected ? 'Clear selection' : 'Select all',
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
+              visualDensity: VisualDensity.compact,
               onPressed: onToggleSelectAll,
               icon: Icon(
                 Icons.select_all,
                 color: allSelected ? c.accentText : c.textMuted,
-                size: 20,
+                size: 19,
               ),
             ),
             const SizedBox(width: 4),
             IconButton(
               tooltip: 'Mark all read',
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
+              visualDensity: VisualDensity.compact,
               onPressed: (busy || unreadTotal == 0) ? null : onMarkAllRead,
               icon: Icon(
                 Icons.done_all,
                 color: unreadTotal == 0
                     ? c.textMuted.withAlpha(120)
                     : c.accentText,
-                size: 20,
+                size: 19,
               ),
             ),
             const SizedBox(width: 4),
             IconButton(
               tooltip: 'Refresh',
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
+              visualDensity: VisualDensity.compact,
               onPressed: busy ? null : onRefresh,
-              icon: Icon(Icons.refresh, color: c.accentText, size: 20),
+              icon: Icon(Icons.refresh, color: c.accentText, size: 19),
             ),
           ],
         ),
@@ -144,8 +153,16 @@ class SmsInboxHeader extends StatelessWidget {
               selected: store,
               onChanged: onStoreChanged,
             ),
-            const Spacer(),
-            Text(capLine, style: TextStyle(color: c.textMuted, fontSize: 11.5)),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                capLine,
+                textAlign: TextAlign.right,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: c.textMuted, fontSize: 10.5),
+              ),
+            ),
           ],
         ),
         const SizedBox(height: 10),
@@ -158,9 +175,15 @@ class SmsInboxHeader extends StatelessWidget {
               prefixIcon: Icon(Icons.search, color: c.textMuted, size: 16),
               suffixIcon: search.isEmpty
                   ? null
-                  : InkWell(
-                      onTap: onClearSearch,
-                      child: Icon(Icons.clear, color: c.textMuted, size: 16),
+                  : IconButton(
+                      tooltip: 'Clear search',
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(
+                        minWidth: 36,
+                        minHeight: 36,
+                      ),
+                      onPressed: onClearSearch,
+                      icon: Icon(Icons.clear, color: c.textMuted, size: 16),
                     ),
               isDense: true,
               contentPadding: const EdgeInsets.symmetric(vertical: 8),
@@ -226,11 +249,10 @@ class SmsInboxList extends StatelessWidget {
       children: [
         Row(
           children: [
-            FilterChip(
-              label: const Text('Unread', style: TextStyle(fontSize: 12)),
-              selected: unreadOnly,
-              visualDensity: VisualDensity.compact,
-              onSelected: onUnreadOnlyChanged,
+            _UnreadPill(
+              c: c,
+              active: unreadOnly,
+              onTap: () => onUnreadOnlyChanged(!unreadOnly),
             ),
             const SizedBox(width: 8),
             Flexible(
@@ -254,6 +276,61 @@ class SmsInboxList extends StatelessWidget {
         const SizedBox(height: 4),
         for (final g in groups) groupBuilder(g.key, g.value),
       ],
+    );
+  }
+}
+
+class _UnreadPill extends StatelessWidget {
+  final ZteColors c;
+  final bool active;
+  final VoidCallback onTap;
+
+  const _UnreadPill({
+    required this.c,
+    required this.active,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.transparent,
+      borderRadius: BorderRadius.circular(9),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(9),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: BoxDecoration(
+            color: active ? c.accent.withAlpha(34) : c.chip,
+            borderRadius: BorderRadius.circular(9),
+            border: Border.all(
+              color: active
+                  ? c.accent.withAlpha(110)
+                  : c.borderSubtle,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.mark_email_unread_outlined,
+                size: 13,
+                color: active ? c.accentText : c.textMuted,
+              ),
+              const SizedBox(width: 5),
+              Text(
+                'Unread',
+                style: TextStyle(
+                  color: active ? c.accentText : c.textSecondary,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
@@ -282,7 +359,7 @@ class SmsSendCard extends StatelessWidget {
     final c = context.zc;
     final len = textCtrl.text.length;
     return GlassCard(
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
@@ -302,7 +379,7 @@ class SmsSendCard extends StatelessWidget {
             controller: textCtrl,
             decoration: const InputDecoration(
               labelText: 'Message',
-              hintText: 'GSM-7 / Unicode auto-encoded',
+              hintText: 'Type your message',
               alignLabelWithHint: true,
               isDense: true,
             ),
@@ -315,8 +392,11 @@ class SmsSendCard extends StatelessWidget {
           Row(
             children: [
               Text(
-                len == 0 ? 'empty' : '$len char${len == 1 ? '' : 's'}',
-                style: TextStyle(color: c.textMuted, fontSize: 11.5),
+                len == 0
+                    ? 'No message'
+                    : '$len char${len == 1 ? '' : 's'}'
+                        '${(len / 160).ceil() > 1 ? ' · ${(len / 160).ceil()} parts' : ''}',
+                style: TextStyle(color: c.textMuted, fontSize: 10.5),
               ),
               const Spacer(),
               ElevatedButton(
@@ -355,12 +435,12 @@ class SmsCenterCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.zc;
     return GlassCard(
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: [
-          const SectionLabel('SMS center settings'),
+          const SectionLabel('SMS center'),
           Row(
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [

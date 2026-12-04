@@ -190,14 +190,14 @@ class SectionLabel extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = context.zc;
     return Padding(
-      padding: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.only(bottom: 8),
       child: Text(
         text.toUpperCase(),
         style: TextStyle(
           color: c.textMuted,
-          fontSize: 11,
-          fontWeight: FontWeight.w700,
-          letterSpacing: 1.6,
+          fontSize: 10,
+          fontWeight: FontWeight.w800,
+          letterSpacing: 1.4,
         ),
       ),
     );
@@ -355,12 +355,14 @@ class BatteryRing extends StatefulWidget {
   final int? percent; // null = unknown
   final bool charging;
   final double size;
+  final double strokeWidth;
 
   const BatteryRing({
     super.key,
     required this.percent,
     required this.charging,
     this.size = 120,
+    this.strokeWidth = 9,
   });
 
   @override
@@ -438,7 +440,7 @@ class _BatteryRingState extends State<BatteryRing>
       height: size,
       child: CircularProgressIndicator(
         value: p,
-        strokeWidth: 9,
+        strokeWidth: widget.strokeWidth,
         backgroundColor: c.textMuted.withAlpha(40),
         valueColor: AlwaysStoppedAnimation(color),
         strokeCap: StrokeCap.round,
@@ -461,7 +463,7 @@ class _BatteryRingState extends State<BatteryRing>
                 height: size,
                 child: CircularProgressIndicator(
                   value: 0.28,
-                  strokeWidth: 3.5,
+                  strokeWidth: (widget.strokeWidth * 0.4).clamp(2.0, 5.0),
                   backgroundColor: Colors.transparent,
                   valueColor: AlwaysStoppedAnimation(
                     c.live.withAlpha(160),

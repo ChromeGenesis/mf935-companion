@@ -43,7 +43,7 @@ class InternetCheckCard extends StatefulWidget {
     required this.log,
     this.onResult,
     this.balanceBusy = false,
-    this.settleDelay = const Duration(seconds: 3),
+    this.settleDelay = const Duration(seconds: 5),
   });
 
   @override
@@ -142,67 +142,51 @@ class _InternetCheckCardState extends State<InternetCheckCard> {
     final r = _result;
     final v = r?.info;
     final ok = v?.verdict == InternetVerdict.ok;
+    final headlineColor =
+        v == null ? c.textMuted : (ok ? c.live : c.danger);
+    final routerOk = r?.gatewayOk ?? (widget.connected ? true : null);
     return GlassCard(
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
           Row(
             children: [
-              const SectionLabel('Data path'),
+              Text(
+                'CONNECTION PATH',
+                style: TextStyle(
+                  color: c.textMuted,
+                  fontSize: 10,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 1.4,
+                ),
+              ),
               const Spacer(),
-              if (_busy || _settling)
-                Padding(
-                  padding: const EdgeInsets.only(right: 8),
-                  child: SizedBox(
-                    width: 13,
-                    height: 13,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      valueColor: AlwaysStoppedAnimation<Color>(c.accentText),
-                    ),
-                  ),
-                ),
-              InkWell(
-                key: const Key('data-path-test'),
-                onTap: widget.connected && !_busy && !_settling ? _run : null,
-                child: Text(
-                  widget.connected
-                      ? (_settling
-                          ? 'settling…'
-                          : (_pendingRun ? 'waiting' : 'test'))
-                      : 'offline',
-                    style: TextStyle(
-                      color: widget.connected ? c.textMuted : c.textMuted
-                          .withAlpha(90),
-                      fontSize: 11.5,
-                    ),
-                  ),
-                ),
+              _testAction(c),
             ],
           ),
-          const SizedBox(height: 10),
-          // The ladder: each rung is a separate fact, so a failure can be
-          // pointed at instead of summarised away.
+          const SizedBox(height: 14),
           Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              _rung(c, 'Router', r?.gatewayOk ?? widget.connected),
-              const SizedBox(width: 8),
-              _rung(c, 'DNS', r?.dnsOk),
-              const SizedBox(width: 8),
-              _rung(c, 'HTTPS', r?.httpsOk),
+              _node(c, 'Router', routerOk),
+              _connector(c, r?.dnsOk),
+              _node(c, 'DNS', r?.dnsOk),
+              _connector(c, r?.httpsOk),
+              _node(c, 'HTTPS', r?.httpsOk),
             ],
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 12),
           Text(
             v == null
                 ? 'Checking whether traffic gets past the modem…'
                 : v.headline,
             style: TextStyle(
-              color: v == null ? c.textMuted : (ok ? c.live : c.danger),
-              fontSize: 13,
-              fontWeight: FontWeight.w700,
+              color: headlineColor,
+              fontSize: 13.5,
+              fontWeight: FontWeight.w800,
+              letterSpacing: -0.1,
             ),
           ),
           const SizedBox(height: 3),
@@ -210,44 +194,124 @@ class _InternetCheckCardState extends State<InternetCheckCard> {
             v == null
                 ? 'Reachable is not the same as online — this test asks both.'
                 : v.detail,
-            style: TextStyle(color: c.textMuted, fontSize: 11.5, height: 1.4),
+            style: TextStyle(
+              color: c.textMuted,
+              fontSize: 11.5,
+              height: 1.45,
+            ),
           ),
         ],
       ),
     );
   }
 
-  /// One rung of the ladder. Unknown rungs (never tested) read grey,
-  /// never green: an untested fact must not look like a passing one.
-  Widget _rung(ZteColors c, String label, bool? ok) {
-    final color = ok == null
-        ? c.textMuted.withAlpha(90)
-        : (ok ? c.live : c.danger);
-    return Expanded(
-      child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 7),
-        decoration: BoxDecoration(
-          color: c.chip,
-          borderRadius: BorderRadius.circular(9),
-          border: Border.all(
-            color: ok == null ? c.borderSubtle : color.withAlpha(90),
+  Widget _testAction(ZteColors c) {
+    if (_busy || _settling) {
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SizedBox(
+            width: 12,
+            height: 12,
+            child: CircularProgressIndicator(
+              strokeWidth: 1.8,
+              valueColor: AlwaysStoppedAnimation(c.textMuted),
+            ),
           ),
-        ),
-        child: Column(
+          const SizedBox(width: 7),
+          Text(
+            _settling ? 'settling…' : 'testing…',
+            style: TextStyle(color: c.textMuted, fontSize: 11),
+          ),
+        ],
+      );
+    }
+    // Idle and queued both keep the key so the tap target is stable.
+    final active = widget.connected && !_pendingRun;
+    return InkWell(
+      key: const Key('data-path-test'),
+      onTap: widget.connected ? _run : null,
+      borderRadius: BorderRadius.circular(8),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
           children: [
             Icon(
+              _pendingRun ? Icons.hourglass_empty : Icons.refresh,
+              size: 13,
+              color: active ? c.accentText : c.textMuted,
+            ),
+            const SizedBox(width: 5),
+            Text(
+              widget.connected
+                  ? (_pendingRun ? 'waiting' : 'Test')
+                  : 'Offline',
+              style: TextStyle(
+                color: active ? c.accentText : c.textMuted,
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// One stop on the path. Unknown rungs (never tested) read grey,
+  /// never green: an untested fact must not look like a passing one.
+  Widget _node(ZteColors c, String label, bool? ok) {
+    final color = ok == null
+        ? c.textMuted.withAlpha(110)
+        : (ok ? c.live : c.danger);
+    return SizedBox(
+      width: 54,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          AnimatedContainer(
+            duration: const Duration(milliseconds: 260),
+            width: 26,
+            height: 26,
+            decoration: BoxDecoration(
+              color: color.withAlpha(22),
+              shape: BoxShape.circle,
+              border: Border.all(color: color.withAlpha(105)),
+            ),
+            child: Icon(
               ok == null
                   ? Icons.remove
                   : (ok ? Icons.check : Icons.close),
-              size: 14,
+              size: 13,
               color: color,
             ),
-            const SizedBox(height: 3),
-            Text(
-              label,
-              style: TextStyle(color: c.textSecondary, fontSize: 10.5),
+          ),
+          const SizedBox(height: 5),
+          Text(
+            label,
+            style: TextStyle(
+              color: c.textSecondary,
+              fontSize: 10.5,
+              fontWeight: FontWeight.w600,
             ),
-          ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _connector(ZteColors c, bool? ok) {
+    final color = ok == null
+        ? c.textMuted.withAlpha(70)
+        : (ok ? c.live.withAlpha(160) : c.danger.withAlpha(160));
+    return Expanded(
+      child: Padding(
+        padding: const EdgeInsets.only(top: 12.5, left: 5, right: 5),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 260),
+          height: 1.5,
+          color: color,
         ),
       ),
     );

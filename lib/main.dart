@@ -13,6 +13,7 @@ import 'features/dashboard.dart';
 import 'core/notifications.dart';
 import 'core/platform.dart';
 import 'core/theme.dart';
+import 'core/usage_history.dart';
 
 final _notifications = FlutterLocalNotificationsPlugin();
 
@@ -89,6 +90,20 @@ Future<void> main() async {
     (a) => a.name == prefs.getString('theme_accent'),
     orElse: () => ZteAccent.amber,
   );
+
+  // Snapshot the usage ledger BEFORE the dashboard, poller or any UI
+  // can sample the modem. One-time and immutable: the exact bytes from
+  // this launch survive every later change. Failure is non-fatal.
+  try {
+    await UsageHistory.ensureSafetySnapshot();
+    // Collapse the duplicated mid-month archives into one record per
+    // calendar month. The original bytes stay in the safety snapshot.
+    await UsageHistory.ensureMonthlyRecords();
+    // Anchor ranges to the calendar month, not the reset day.
+    await UsageHistory.ensureMonthAnchors();
+    // Put the early days back into each month's chart series.
+    await UsageHistory.ensureMonthDaily();
+  } catch (_) {}
 
   runApp(ZteApp(initialMode: initial, initialAccent: initialAccent));
 }

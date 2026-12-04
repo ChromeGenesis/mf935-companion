@@ -26,6 +26,7 @@
 library;
 
 import 'dart:async';
+import 'dart:io';
 import 'dart:math';
 
 import 'package:dio/dio.dart';
@@ -80,14 +81,18 @@ class SpeedTestResult {
 }
 
 /// Payload sizes for the QUICK-engine throughput probes only (the
-/// Full engine is time-based, not size-based). Totals per quick run:
-/// ~8.5 MB down (256 KiB warmup + 2 batches of 4× 1 MiB),
-/// ~1.1 MB up (128 KiB warmup + 2 batches of 2× 256 KiB).
+/// Full engine is time-based, not size-based). One stream per phase:
+/// parallel streams were reset by some carrier paths, so reliability
+/// wins over saturation here. Totals per quick run:
+/// ~2.25 MB down (256 KiB warmup + 2× 1 MiB),
+/// ~0.6 MB up (128 KiB warmup + 2× 256 KiB). The upload estimate is
+/// deliberately small and can read low on fast links; Full is the
+/// accurate measurement.
 const _warmupDownloadBytes = 256 * 1024;
-const _batchConnsDown = 4;
+const _batchConnsDown = 1;
 const _batchBytesDown = 1024 * 1024; // 1 MiB per stream
 const _warmupUploadBytes = 128 * 1024;
-const _batchConnsUp = 2;
+const _batchConnsUp = 1;
 const _batchBytesUp = 256 * 1024;
 const _batches = 2;
 
@@ -112,13 +117,28 @@ double throughputBps(int bytes, double elapsedSeconds) {
 double batchThroughputBps(List<int> connBytes, double wallSeconds) =>
     throughputBps(connBytes.fold<int>(0, (a, b) => a + b), wallSeconds);
 
+/// Readable detail for a Dio failure. Dio's `message` is often the
+/// useless string "unknown"; the wrapped socket/TLS error is the fact.
+String _dioErrorDetail(DioException e) {
+  final status = e.response?.statusCode;
+  if (status != null) return 'HTTP $status';
+  final inner = e.error;
+  if (inner is SocketException) return inner.message;
+  if (inner is HandshakeException) return inner.message;
+  if (inner != null) return '$inner';
+  return e.message ?? e.type.name;
+}
+
 /// Runs a speed test in phases with progress callbacks.
 /// Cancel at any point via [cancel] — probes stop at phase boundaries
 /// and within long transfers via request/socket cancellation.
 class SpeedTestRunner {
   final _dio = Dio(
     BaseOptions(
-      connectTimeout: const Duration(seconds: 6),
+      // Quick/Latency hit cp.cloudflare.com over the carrier link;
+      // 6s was too tight on a cold radio and surfaced as a
+      // timeout. 15s leaves room for the first handshake.
+      connectTimeout: const Duration(seconds: 15),
       // Parallel MiB-scale batches on slow links need room; the user
       // can always cancel, which aborts mid-transfer via the token.
       receiveTimeout: const Duration(seconds: 60),
@@ -151,14 +171,9 @@ class SpeedTestRunner {
 
   /// One-line explainer per mode, shown under the selector.
   static String modeHint(SpeedTestMode m) => switch (m) {
-    SpeedTestMode.full =>
-      'Sustained ~10 s each way on M-Lab servers — the truthful number. '
-      'Uses real data: tens of MB on fast links.',
-    SpeedTestMode.quick =>
-      'Fixed-size fetches, ~10 MB total. Fast and cheap, reads low on '
-      'fast links — a sanity check, not a measurement.',
-    SpeedTestMode.latency =>
-      'Twelve tiny probes, no bulk transfer. For gaming / jitter checks.',
+    SpeedTestMode.full => 'Most accurate. Uses the most data.',
+    SpeedTestMode.quick => 'Quick estimate. Uses a few MB.',
+    SpeedTestMode.latency => 'Ping and jitter only. Almost no data.',
   };
 
   /// Mean absolute deviation from the median, ms. Jitter for
@@ -229,7 +244,7 @@ class SpeedTestRunner {
       onPhase(SpeedPhase.failed, 0, null);
       return SpeedTestResult(
         at: DateTime.now(),
-        error: 'Network error: ${e.message ?? e.type.name}',
+        error: 'Network error: ${_dioErrorDetail(e)}',
       );
     } catch (e) {
       onPhase(SpeedPhase.failed, 0, null);
@@ -250,8 +265,10 @@ class SpeedTestRunner {
       final res = await _ndt7!.runFull(
         onDownload: (p, live) =>
             onPhase(SpeedPhase.download, p, live),
+        // No server TCPInfo yet → null, so the meter shows progress
+        // instead of the client's buffered-enqueue rate.
         onUpload: (p, live) =>
-            onPhase(SpeedPhase.upload, p, live),
+            onPhase(SpeedPhase.upload, p, live > 0 ? live : null),
       );
       // Latency = best MinRTT across both phases' TCP_INFO.
       final rtts = <int>[
@@ -289,6 +306,26 @@ class SpeedTestRunner {
       _ndt7 = null;
       _cancel = null;
     }
+  }
+
+  /// Transient resets are common on carrier paths. Retry a request
+  /// twice before failing the whole test; cancel always rethrows.
+  Future<T> _retry<T>(Future<T> Function() fn, {int attempts = 3}) async {
+    Object? last;
+    for (var i = 0; i < attempts; i++) {
+      try {
+        return await fn();
+      } on DioException catch (e) {
+        if (e.type == DioExceptionType.cancel) rethrow;
+        last = e;
+        if (i < attempts - 1) {
+          await Future<void>.delayed(
+            const Duration(milliseconds: 350),
+          );
+        }
+      }
+    }
+    throw last!;
   }
 
   bool _isCancel(Object e) =>
@@ -384,7 +421,7 @@ class SpeedTestRunner {
         downloadBps: downBps,
         server: 'Cloudflare edge',
         provenance: 'cloudflare',
-        error: 'Network error: ${e.message ?? e.type.name}',
+        error: 'Network error: ${_dioErrorDetail(e)}',
       );
     } catch (e) {
       onPhase(SpeedPhase.failed, 0, null);
@@ -403,16 +440,18 @@ class SpeedTestRunner {
   }
 
   /// One latency probe: cache-busted 204 round-trip in ms.
-  Future<double> _probeLatency() async {
-    final sw = Stopwatch()..start();
-    await _dio.get<String>(
-      'https://cp.cloudflare.com/generate_204',
-      options: Options(responseType: ResponseType.plain),
-      queryParameters: {'_': DateTime.now().millisecondsSinceEpoch},
-      cancelToken: _cancel,
-    );
-    sw.stop();
-    return sw.elapsedMicroseconds / 1000;
+  Future<double> _probeLatency() {
+    return _retry(() async {
+      final sw = Stopwatch()..start();
+      await _dio.get<String>(
+        'https://cp.cloudflare.com/generate_204',
+        options: Options(responseType: ResponseType.plain),
+        queryParameters: {'_': DateTime.now().millisecondsSinceEpoch},
+        cancelToken: _cancel,
+      );
+      sw.stop();
+      return sw.elapsedMicroseconds / 1000;
+    });
   }
 
   /// One parallel download batch: [conns] concurrent streams of
@@ -457,14 +496,16 @@ class SpeedTestRunner {
     int salt,
     void Function(int done, int total) onChunk,
   ) async {
-    final resp = await _dio.get<List<int>>(
-      'https://speed.cloudflare.com/__down',
-      queryParameters: {
-        'bytes': bytes,
-        '_': '${DateTime.now().millisecondsSinceEpoch}$salt',
-      },
-      cancelToken: _cancel,
-      onReceiveProgress: (d, t) => onChunk(d, t),
+    final resp = await _retry(
+      () => _dio.get<List<int>>(
+        'https://speed.cloudflare.com/__down',
+        queryParameters: {
+          'bytes': bytes,
+          '_': '${DateTime.now().millisecondsSinceEpoch}$salt',
+        },
+        cancelToken: _cancel,
+        onReceiveProgress: (d, t) => onChunk(d, t),
+      ),
     );
     final got = resp.data?.length ?? 0;
     if (got == 0) throw const FormatException('empty download body');
@@ -508,18 +549,22 @@ class SpeedTestRunner {
     int salt,
     void Function(int done, int total) onChunk,
   ) async {
-    await _dio.post<void>(
-      'https://speed.cloudflare.com/__up',
-      data: payload,
-      queryParameters: {'_': '${DateTime.now().millisecondsSinceEpoch}$salt'},
-      options: Options(
-        headers: {
-          'Content-Type': 'application/octet-stream',
-          'Content-Length': '${payload.length}',
+    await _retry(
+      () => _dio.post<void>(
+        'https://speed.cloudflare.com/__up',
+        data: payload,
+        queryParameters: {
+          '_': '${DateTime.now().millisecondsSinceEpoch}$salt',
         },
+        options: Options(
+          headers: {
+            'Content-Type': 'application/octet-stream',
+            'Content-Length': '${payload.length}',
+          },
+        ),
+        cancelToken: _cancel,
+        onSendProgress: (d, t) => onChunk(d, t),
       ),
-      cancelToken: _cancel,
-      onSendProgress: (d, t) => onChunk(d, t),
     );
     return payload.length;
   }

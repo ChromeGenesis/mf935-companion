@@ -32,7 +32,6 @@ import '../core/usage_history.dart';
 import '../core/data_plan.dart';
 import 'bottom_nav.dart';
 import 'info_tab.dart';
-import 'app_usage_tab.dart';
 import 'settings_tab.dart';
 import 'signal_locator_widgets.dart';
 import '../core/notifications.dart';
@@ -431,8 +430,7 @@ class _DashboardPageState extends State<DashboardPage>
     }
   }
 
-  /// Status hero metric strip / Info traffic section → the full-screen
-  /// usage page (One UI idiom — its own route, not a nav tab).
+  /// Status hero / Info traffic section → the full-screen usage page.
   void _openUsagePage() {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
@@ -448,6 +446,18 @@ class _DashboardPageState extends State<DashboardPage>
           onSample: (t, rx, tx) => unawaited(_onUsageSample(t, rx, tx)),
           onClearHistory: () => unawaited(_clearUsageHistory()),
           log: _logLine,
+          scanPcHosts: () async {
+            try {
+              final devices = await _client.getConnectedDevices();
+              return [
+                for (final d in devices)
+                  if (d.ip.isNotEmpty)
+                    (ip: d.ip, name: d.hostname.isEmpty ? d.ip : d.hostname),
+              ];
+            } catch (_) {
+              return <({String ip, String name})>[];
+            }
+          },
         ),
       ),
     );
@@ -1282,7 +1292,6 @@ class _DashboardPageState extends State<DashboardPage>
       log: _logLine,
       onUnsupported: _markUnsupported,
     ),
-    const AppUsageTab(),
     InfoTab(
       client: _client,
       connected: _connected,

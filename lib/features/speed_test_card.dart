@@ -16,6 +16,12 @@ import '../core/theme.dart';
 import '../core/ui_kit.dart';
 import '../core/zte_client.dart';
 
+/// Speed-test throughput in the unit people know from Fast.com.
+String _mbps(double bytesPerSec) {
+  final mbps = bytesPerSec * 8 / 1e6;
+  return '${mbps.toStringAsFixed(mbps < 10 ? 1 : 0)} Mbps';
+}
+
 class SpeedTestCard extends StatefulWidget {
   final bool connected;
   final void Function(String line) log;
@@ -68,11 +74,9 @@ class _SpeedTestCardState extends State<SpeedTestCard> {
         title: 'Run a speed test?',
         danger: false,
         message:
-            'Full mode streams at line rate for ~10 s each way on M-Lab '
-            'servers (the same test behind Google\'s speed check) — on a '
-            'fast link that is tens of MB of carrier data. Quick mode '
-            'uses ~10 MB; Latency mode almost nothing. Tests never run '
-            'automatically in the background.',
+            'Full mode can use tens of MB of carrier data. Quick uses '
+            'about 10 MB; latency uses almost none. Tests never run on '
+            'their own.',
         confirmLabel: 'Run test',
       );
       if (!ok) return;
@@ -119,8 +123,8 @@ class _SpeedTestCardState extends State<SpeedTestCard> {
       widget.log(
         'speed test [${r.server}]: '
         '${r.latencyMs?.toStringAsFixed(0)} ms · '
-        '${r.downloadBps == null ? '—' : formatRate(r.downloadBps!)} down · '
-        '${r.uploadBps == null ? '—' : formatRate(r.uploadBps!)} up',
+        '${r.downloadBps == null ? '—' : _mbps(r.downloadBps!)} down · '
+        '${r.uploadBps == null ? '—' : _mbps(r.uploadBps!)} up'
       );
     }
   }
@@ -142,20 +146,24 @@ class _SpeedTestCardState extends State<SpeedTestCard> {
     }
   }
 
-  /// Name the run that just finished, so it can be compared with the
-  /// next one ("bedroom", "after the antenna move").
-  Future<void> _labelLast() async {
+  /// Mark the place this run was taken, so the same spot can be found
+  /// again. The record already carries the signal; the label is the
+  /// human name for that location.
+  Future<void> _markSpot() async {
     final record = _lastRecord;
     if (record == null) return;
     final ctrl = TextEditingController(text: record.label);
     final label = await showGlassModal<String>(
       context,
-      icon: Icons.label_outlined,
-      title: 'Name this test',
+      icon: Icons.place_outlined,
+      title: 'Mark this spot',
+      subtitle: "Save this location's speed and signal.",
       body: TextField(
         controller: ctrl,
         autofocus: true,
+        textCapitalization: TextCapitalization.words,
         decoration: const InputDecoration(
+          labelText: 'Spot name',
           hintText: 'e.g. bedroom window',
           isDense: true,
         ),
@@ -185,7 +193,7 @@ class _SpeedTestCardState extends State<SpeedTestCard> {
       (r) => r.at == record.at,
       orElse: () => record.withLabel(label),
     ));
-    widget.log('speed test labelled "${label.isEmpty ? 'untitled' : label}"');
+    widget.log('spot marked "${label.isEmpty ? 'untitled' : label}"');
   }
 
   /// Cautious diagnosis (Phase 4): signal problem vs carrier congestion
@@ -193,10 +201,9 @@ class _SpeedTestCardState extends State<SpeedTestCard> {
   String? _hint() {
     final r = _last;
     if (r == null || r.downloadBps == null) return null;
-    if (r.downloadBps! < 1 * 1024 * 1024) {
-      return 'Under 1 Mbps down — retest after checking signal bars; '
-          'a strong signal with slow throughput usually means carrier '
-          'congestion rather than placement.';
+    if (r.downloadBps! * 8 / 1e6 < 1) {
+      return 'Under 1 Mbps. A strong signal with slow speed usually '
+          'means congestion.';
     }
     return null;
   }
@@ -210,23 +217,23 @@ class _SpeedTestCardState extends State<SpeedTestCard> {
     final r = _last;
 
     return GlassCard(
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
           Row(
             children: [
-              Icon(Icons.speed, size: 16, color: c.accentText),
+              Icon(Icons.speed, size: 15, color: c.accentText),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
                   'SPEED TEST',
                   style: TextStyle(
                     color: c.textMuted,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: 1.6,
+                    fontSize: 10,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 1.4,
                   ),
                 ),
               ),
@@ -237,33 +244,36 @@ class _SpeedTestCardState extends State<SpeedTestCard> {
                       horizontal: 14,
                       vertical: 8,
                     ),
+                    visualDensity: VisualDensity.compact,
                   ),
                   onPressed: !widget.connected ? null : _start,
                   icon: const Icon(Icons.play_arrow, size: 16),
-                  label: const Text('Test'),
+                  label: const Text('Run test'),
                 )
               else
                 OutlinedButton.icon(
                   style: OutlinedButton.styleFrom(
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 8,
+                      horizontal: 12,
+                      vertical: 7,
                     ),
+                    visualDensity: VisualDensity.compact,
                   ),
                   onPressed: _cancel,
-                  icon: Icon(Icons.close, size: 16, color: c.danger),
-                  label: Text('Cancel', style: TextStyle(color: c.danger)),
+                  icon: Icon(Icons.close, size: 15, color: c.danger),
+                  label: Text(
+                    'Cancel',
+                    style: TextStyle(color: c.danger, fontSize: 12),
+                  ),
                 ),
             ],
           ),
           if (running) ...[
-            const SizedBox(height: 10),
-            Center(
-              child: _SpeedMeter(
-                phase: _phase,
-                progress: _progress,
-                liveBps: _liveBps,
-              ),
+            const SizedBox(height: 12),
+            _SpeedProgress(
+              phase: _phase,
+              progress: _progress,
+              liveBps: _liveBps,
             ),
           ],
           if (!running) ...[
@@ -297,63 +307,10 @@ class _SpeedTestCardState extends State<SpeedTestCard> {
             ),
           ],
           if (!running && r != null) ...[
-            const SizedBox(height: 10),
-            if (r.jitterMs != null)
-              Row(
-                children: [
-                  Expanded(
-                    child: _speedStat(
-                      c,
-                      r.latencyMs == null
-                          ? '—'
-                          : '${r.latencyMs!.toStringAsFixed(0)} ms',
-                      'latency',
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: _speedStat(
-                      c,
-                      '${r.jitterMs!.toStringAsFixed(1)} ms',
-                      'jitter',
-                    ),
-                  ),
-                ],
-              )
-            else
-              Row(
-                children: [
-                  Expanded(
-                    child: _speedStat(
-                      c,
-                      r.latencyMs == null
-                          ? '—'
-                          : '${r.latencyMs!.toStringAsFixed(0)} ms',
-                      'latency',
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: _speedStat(
-                      c,
-                      r.downloadBps == null
-                          ? '—'
-                          : formatRate(r.downloadBps!),
-                      'download',
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: _speedStat(
-                      c,
-                      r.uploadBps == null ? '—' : formatRate(r.uploadBps!),
-                      'upload',
-                    ),
-                  ),
-                ],
-              ),
+            const SizedBox(height: 12),
+            _resultStrip(c, r),
             if (r.server.isNotEmpty && r.error == null) ...[
-              const SizedBox(height: 6),
+              const SizedBox(height: 8),
               Row(
                 children: [
                   Icon(
@@ -369,7 +326,7 @@ class _SpeedTestCardState extends State<SpeedTestCard> {
                       r.server,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(color: c.textMuted, fontSize: 11),
+                      style: TextStyle(color: c.textMuted, fontSize: 10.5),
                     ),
                   ),
                 ],
@@ -379,8 +336,8 @@ class _SpeedTestCardState extends State<SpeedTestCard> {
               const SizedBox(height: 8),
               Text(
                 r.error == 'cancelled'
-                    ? 'Cancelled — no result recorded.'
-                    : 'Failed: ${r.error}',
+                    ? 'Cancelled. No result saved.'
+                    : 'Test failed. ${r.error}',
                 style: TextStyle(
                   color: r.error == 'cancelled' ? c.textMuted : c.danger,
                   fontSize: 11.5,
@@ -394,31 +351,34 @@ class _SpeedTestCardState extends State<SpeedTestCard> {
                 children: [
                   Expanded(
                     child: Text(
-                      [
-                        if (_lastRecord!.label.isNotEmpty)
-                          _lastRecord!.label,
-                        if (_lastRecord!.signalLine.isNotEmpty)
-                          _lastRecord!.signalLine,
-                      ].join(' · '),
+                      _lastRecord!.label.isEmpty
+                          ? (_lastRecord!.signalLine.isEmpty
+                              ? 'Unmarked spot'
+                              : _lastRecord!.signalLine)
+                          : [
+                              _lastRecord!.label,
+                              if (_lastRecord!.signalLine.isNotEmpty)
+                                _lastRecord!.signalLine,
+                            ].join(' · '),
                       style: TextStyle(
                         color: c.textSecondary,
-                        fontSize: 11.5,
+                        fontSize: 11,
                       ),
                     ),
                   ),
-                  InkWell(
-                    key: const Key('speed-test-label'),
-                    onTap: _labelLast,
-                    borderRadius: BorderRadius.circular(8),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 2,
-                      ),
-                      child: Text(
-                        'name it',
-                        style: TextStyle(color: c.textMuted, fontSize: 11),
-                      ),
+                  IconButton(
+                    key: const Key('speed-test-mark-spot'),
+                    tooltip: _lastRecord!.label.isEmpty
+                        ? 'Mark this spot'
+                        : 'Rename spot',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: _markSpot,
+                    icon: Icon(
+                      _lastRecord!.label.isEmpty
+                          ? Icons.place_outlined
+                          : Icons.place,
+                      size: 18,
+                      color: c.accentText,
                     ),
                   ),
                 ],
@@ -428,70 +388,91 @@ class _SpeedTestCardState extends State<SpeedTestCard> {
               const SizedBox(height: 8),
               Text(
                 _hint()!,
-                style: TextStyle(color: c.textSecondary, fontSize: 11.5),
+                style: TextStyle(
+                  color: c.textSecondary,
+                  fontSize: 11.5,
+                  height: 1.35,
+                ),
               ),
             ],
           ],
-          if (!running && r == null)
-            Padding(
-              padding: const EdgeInsets.only(top: 8),
-              child: Text(
-                'Full mode runs the sustained M-Lab test — the truthful '
-                'number. Uses real carrier data; run sparingly.',
-                style: TextStyle(color: c.textMuted, fontSize: 11.5),
-              ),
-            ),
         ],
       ),
     );
   }
 
-  Widget _speedStat(ZteColors c, String value, String caption) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-      alignment: Alignment.centerLeft,
-      decoration: BoxDecoration(
-        color: c.chip,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: c.borderSubtle),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          FittedBox(
-            fit: BoxFit.scaleDown,
-            child: Text(
-              value,
-              maxLines: 1,
-              style: TextStyle(
-                color: c.textPrimary,
-                fontSize: 14,
-                fontWeight: FontWeight.w700,
-                fontFeatures: const [FontFeature.tabularFigures()],
-              ),
+  Widget _resultStrip(ZteColors c, SpeedTestResult r) {
+    final stats = <(String, String)>[
+      if (r.jitterMs != null) ...[
+        (
+          r.latencyMs == null ? '—' : '${r.latencyMs!.toStringAsFixed(0)} ms',
+          'latency',
+        ),
+        ('${r.jitterMs!.toStringAsFixed(1)} ms', 'jitter'),
+      ] else ...[
+        (
+          r.latencyMs == null ? '—' : '${r.latencyMs!.toStringAsFixed(0)} ms',
+          'latency',
+        ),
+        (
+          r.downloadBps == null ? '—' : _mbps(r.downloadBps!),
+          'download',
+        ),
+        (r.uploadBps == null ? '—' : _mbps(r.uploadBps!), 'upload'),
+      ],
+    ];
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        for (var i = 0; i < stats.length; i++) ...[
+          if (i > 0)
+            Container(
+              width: 1,
+              height: 28,
+              margin: const EdgeInsets.symmetric(horizontal: 12),
+              color: c.borderSubtle,
+            ),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    stats[i].$1,
+                    maxLines: 1,
+                    style: TextStyle(
+                      color: c.textPrimary,
+                      fontSize: 14,
+                      fontWeight: FontWeight.w800,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  stats[i].$2,
+                  style: TextStyle(color: c.textMuted, fontSize: 10.5),
+                ),
+              ],
             ),
           ),
-          Text(
-            caption,
-            style: TextStyle(color: c.textMuted, fontSize: 11),
-          ),
         ],
-      ),
+      ],
     );
   }
 }
 
-/// Animated run meter: a sweeping progress ring with the phase icon
-/// in the middle and the live transfer rate sweeping underneath it
-/// during download/upload (percent during latency). Replaces the
-/// plain progress bar — the test reads alive while streams run.
-class _SpeedMeter extends StatelessWidget {
+/// Compact live progress: phase, rate and a thin bar. The old 148px
+/// ring looked like a dashboard toy and left less room for the result.
+class _SpeedProgress extends StatelessWidget {
   final SpeedPhase phase;
   final double progress;
   final double? liveBps;
 
-  const _SpeedMeter({
+  const _SpeedProgress({
     required this.phase,
     required this.progress,
     required this.liveBps,
@@ -500,100 +481,43 @@ class _SpeedMeter extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.zc;
-    final target = progress.clamp(0.0, 1.0);
-    final icon = switch (phase) {
-      SpeedPhase.latency => Icons.timelapse_outlined,
-      SpeedPhase.download => Icons.download_outlined,
-      SpeedPhase.upload => Icons.upload_outlined,
-      _ => Icons.speed_outlined,
-    };
     final showRate =
         (phase == SpeedPhase.download || phase == SpeedPhase.upload) &&
         liveBps != null;
+    final pct = (progress.clamp(0.0, 1.0) * 100).round();
     return Column(
-      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        SizedBox(
-          width: 148,
-          height: 148,
-          child: TweenAnimationBuilder<double>(
-            tween: Tween<double>(end: target),
-            duration: const Duration(milliseconds: 280),
-            curve: Curves.easeOut,
-            builder: (ctx, v, _) => Container(
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                boxShadow: [
-                  BoxShadow(
-                    color: c.accent.withAlpha(45),
-                    blurRadius: 16,
-                    spreadRadius: 1,
-                  ),
-                ],
-              ),
-              child: Stack(
-                alignment: Alignment.center,
-                children: [
-                  SizedBox(
-                    width: 148,
-                    height: 148,
-                    child: CircularProgressIndicator(
-                      value: 1,
-                      strokeWidth: 11,
-                      backgroundColor: Colors.transparent,
-                      valueColor: AlwaysStoppedAnimation(
-                        c.textMuted.withAlpha(45),
-                      ),
-                      strokeCap: StrokeCap.round,
-                    ),
-                  ),
-                  SizedBox(
-                    width: 148,
-                    height: 148,
-                    child: CircularProgressIndicator(
-                      value: v,
-                      strokeWidth: 11,
-                      backgroundColor: Colors.transparent,
-                      valueColor: AlwaysStoppedAnimation(c.accent),
-                      strokeCap: StrokeCap.round,
-                    ),
-                  ),
-                  Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(icon, size: 26, color: c.accentText),
-                      const SizedBox(height: 4),
-                      SizedBox(
-                        width: 108,
-                        child: FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: Text(
-                            showRate
-                                ? formatRate(liveBps!)
-                                : '${(v * 100).round()}%',
-                            maxLines: 1,
-                            style: TextStyle(
-                              color: c.textPrimary,
-                              fontSize: 19,
-                              fontWeight: FontWeight.w800,
-                              fontFeatures: const [
-                                FontFeature.tabularFigures(),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            Expanded(
+              child: Text(
+                SpeedTestRunner.phaseLabel(phase),
+                style: TextStyle(color: c.textSecondary, fontSize: 12),
               ),
             ),
-          ),
+            const SizedBox(width: 10),
+            Text(
+              showRate ? _mbps(liveBps!) : '$pct%',
+              style: TextStyle(
+                color: c.textPrimary,
+                fontSize: 18,
+                fontWeight: FontWeight.w800,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+          ],
         ),
         const SizedBox(height: 8),
-        Text(
-          SpeedTestRunner.phaseLabel(phase),
-          style: TextStyle(color: c.textSecondary, fontSize: 12.5),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(99),
+          child: LinearProgressIndicator(
+            value: progress.clamp(0.0, 1.0),
+            minHeight: 6,
+            backgroundColor: c.borderSubtle,
+            valueColor: AlwaysStoppedAnimation(c.accent),
+          ),
         ),
       ],
     );

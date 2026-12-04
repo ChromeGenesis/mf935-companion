@@ -122,105 +122,88 @@ class _InfoTabState extends State<InfoTab> {
     return (1, 'Barely there');
   }
 
-  Widget _miniStat(ZteColors c, String value, String caption) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      alignment: Alignment.centerLeft,
-      decoration: BoxDecoration(
-        color: c.chip,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: c.borderSubtle),
-      ),
-      child: Column(
+  Widget _specRow(String label, String value, {Color? valueColor}) {
+    final c = context.zc;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 5),
+      child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisAlignment: MainAxisAlignment.center,
-        mainAxisSize: MainAxisSize.min,
         children: [
-          FittedBox(
-            fit: BoxFit.scaleDown,
+          SizedBox(
+            width: 96,
             child: Text(
-              value,
-              maxLines: 1,
+              label,
+              style: TextStyle(color: c.textMuted, fontSize: 11.5),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: SelectableText(
+              value.isEmpty ? '—' : value,
+              textAlign: TextAlign.right,
               style: TextStyle(
-                color: c.textPrimary,
-                fontSize: 16,
-                fontWeight: FontWeight.w700,
+                color: valueColor ?? c.textPrimary,
+                fontSize: 12.5,
+                fontWeight: valueColor != null
+                    ? FontWeight.w600
+                    : FontWeight.w500,
                 fontFeatures: const [FontFeature.tabularFigures()],
               ),
             ),
           ),
-          const SizedBox(height: 1),
-          Text(
-            caption,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(color: c.textMuted, fontSize: 11.5),
-          ),
         ],
       ),
     );
   }
 
-  Widget _liveRow(ZteColors c, String label, String value) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 3),
-      child: Row(
-        children: [
-          Container(
-            width: 7,
-            height: 7,
-            decoration: BoxDecoration(color: c.live, shape: BoxShape.circle),
-          ),
-          const SizedBox(width: 8),
-          Text(label, style: TextStyle(color: c.textMuted, fontSize: 12.5)),
-          const Spacer(),
-          Text(
+  Widget _stat(ZteColors c, String label, String value) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerLeft,
+          child: Text(
             value,
+            maxLines: 1,
             style: TextStyle(
               color: c.textPrimary,
-              fontSize: 12.5,
-              fontWeight: FontWeight.w700,
+              fontSize: 14,
+              fontWeight: FontWeight.w800,
               fontFeatures: const [FontFeature.tabularFigures()],
             ),
           ),
-        ],
-      ),
+        ),
+        const SizedBox(height: 2),
+        Text(label, style: TextStyle(color: c.textMuted, fontSize: 10.5)),
+      ],
     );
   }
 
-  Widget _row(String label, String value, {IconData? icon, Color? valueColor}) {
-    final c = context.zc;
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Row(
-        children: [
-          SizedBox(
-            width: 18,
-            height: 18,
-            child: icon == null
-                ? const SizedBox.shrink()
-                : Icon(icon, size: 16, color: c.textMuted),
+  Widget _vline(ZteColors c) => Container(
+        width: 1,
+        height: 28,
+        margin: const EdgeInsets.symmetric(horizontal: 12),
+        color: c.borderSubtle,
+      );
+
+  Widget _livePill(ZteColors c, IconData icon, String value) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, size: 11, color: c.live),
+        const SizedBox(width: 4),
+        Text(
+          value,
+          style: TextStyle(
+            color: c.textPrimary,
+            fontSize: 11.5,
+            fontWeight: FontWeight.w700,
+            fontFeatures: const [FontFeature.tabularFigures()],
           ),
-          const SizedBox(width: 8),
-          SizedBox(
-            width: 120,
-            child: Text(
-              label,
-              style: TextStyle(color: c.textMuted, fontSize: 12.5),
-            ),
-          ),
-          Expanded(
-            child: SelectableText(
-              value.isEmpty ? '—' : value,
-              style: TextStyle(
-                color: valueColor ?? c.textPrimary,
-                fontSize: 12.5,
-                fontWeight: valueColor != null ? FontWeight.w700 : null,
-              ),
-            ),
-          ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 
@@ -228,11 +211,10 @@ class _InfoTabState extends State<InfoTab> {
   Widget build(BuildContext context) {
     final c = context.zc;
     if (!widget.connected) {
-      return Center(
-        child: Text(
-          'Log in to see device info.',
-          style: TextStyle(color: c.textMuted),
-        ),
+      return const EmptyState(
+        icon: Icons.info_outline,
+        title: 'Log in to see device info',
+        subtitle: 'Model, firmware, network and traffic appear here.',
       );
     }
     final rxMb = ZteClient.bytesToMb(_stats['monthly_rx_bytes']);
@@ -241,143 +223,131 @@ class _InfoTabState extends State<InfoTab> {
     final rtx = double.tryParse('${_stats['realtime_tx_thrpt'] ?? ''}') ?? 0;
     final mtime = int.tryParse('${_stats['monthly_time'] ?? ''}') ?? 0;
     final (bars, quality) = _signalQuality();
+    final signalColor = bars >= 3 ? c.live : c.accentText;
 
     final deviceCard = GlassCard(
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
           Row(
             children: [
-              const SectionLabel('Device information'),
+              Text(
+                'DEVICE',
+                style: TextStyle(
+                  color: c.textMuted,
+                  fontSize: 10,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 1.4,
+                ),
+              ),
               const Spacer(),
               IconButton(
                 tooltip: 'Refresh',
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(
+                  minWidth: 40,
+                  minHeight: 40,
+                ),
+                visualDensity: VisualDensity.compact,
                 onPressed: _busy ? null : _load,
-                icon: Icon(Icons.refresh, color: c.accentText, size: 20),
+                icon: Icon(Icons.refresh, color: c.accentText, size: 17),
               ),
             ],
           ),
-          _row(
-            'Model',
-            'ZTE MF935 (MTN Broadband 4G MiFi)',
-            icon: Icons.memory_outlined,
-          ),
-          _row('IMEI', '${_info['imei'] ?? ''}', icon: Icons.fingerprint),
-          _row(
-            'IMSI',
-            '${_info['sim_imsi'] ?? ''}',
-            icon: Icons.sim_card_outlined,
-          ),
-          _row(
-            'Hardware',
-            '${_info['hardware_version'] ?? ''}',
-            icon: Icons.developer_board_outlined,
-          ),
-          _row(
-            'Web UI',
-            '${_info['wa_inner_version'] ?? ''}',
-            icon: Icons.web_outlined,
-          ),
-          _row(
-            'Firmware',
-            '${_info['cr_version'] ?? ''}',
-            icon: Icons.cable_outlined,
-          ),
-          _row('SSID', '${_info['SSID1'] ?? ''}', icon: Icons.wifi),
-          _row(
-            'LAN IP',
-            '${_info['lan_ipaddr'] ?? ''}',
-            icon: Icons.router_outlined,
-          ),
-          _row(
-            'WAN IP',
-            '${_info['wan_ipaddr'] ?? ''}',
-            icon: Icons.public_outlined,
-          ),
-          _row('Link', '${_info['ppp_status'] ?? ''}', icon: Icons.link),
-          _row(
-            'Network',
-            '${_info['network_type'] ?? ''}',
-            icon: Icons.network_cell_outlined,
-          ),
-          _row(
-            'RSSI / RSRP',
-            '${_info['rssi'] ?? ''} / ${_info['lte_rsrp'] ?? ''} dBm',
-            icon: Icons.signal_cellular_alt,
-            valueColor: bars >= 3 ? c.live : c.accentText,
-          ),
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 4),
-            child: Row(
-              children: [
-                SizedBox(
-                  width: 18,
-                  height: 18,
-                  child: Icon(
-                    Icons.signal_cellular_alt,
-                    size: 16,
-                    color: c.textMuted,
-                  ),
-                ),
-                const SizedBox(width: 8),
-                SizedBox(
-                  width: 120,
-                  child: Text(
-                    'Signal',
-                    style: TextStyle(color: c.textMuted, fontSize: 12.5),
-                  ),
-                ),
-                SignalBars(level: bars, height: 16),
-                const SizedBox(width: 8),
-                Text(
-                  quality,
-                  style: TextStyle(color: c.textSecondary, fontSize: 12.5),
-                ),
-              ],
+          const SizedBox(height: 6),
+          Text(
+            'ZTE MF935',
+            style: TextStyle(
+              color: c.textPrimary,
+              fontSize: 20,
+              fontWeight: FontWeight.w800,
+              letterSpacing: -0.3,
             ),
           ),
-          _row(
-            'Max clients',
-            '${_info['MAX_Access_num'] ?? ''}',
-            icon: Icons.language_outlined,
+          Text(
+            'MTN Broadband 4G MiFi',
+            style: TextStyle(color: c.textMuted, fontSize: 11.5),
+          ),
+          const SizedBox(height: 12),
+          _specRow('IMEI', '${_info['imei'] ?? ''}'),
+          _specRow('IMSI', '${_info['sim_imsi'] ?? ''}'),
+          Divider(color: c.borderSubtle, height: 18),
+          _specRow('Hardware', '${_info['hardware_version'] ?? ''}'),
+          _specRow('Firmware', '${_info['cr_version'] ?? ''}'),
+          _specRow('Web UI', '${_info['wa_inner_version'] ?? ''}'),
+          Divider(color: c.borderSubtle, height: 18),
+          _specRow('SSID', '${_info['SSID1'] ?? ''}'),
+          _specRow('LAN IP', '${_info['lan_ipaddr'] ?? ''}'),
+          _specRow('WAN IP', '${_info['wan_ipaddr'] ?? ''}'),
+          _specRow('Link', '${_info['ppp_status'] ?? ''}'),
+          _specRow('Network', '${_info['network_type'] ?? ''}'),
+          _specRow('Max clients', '${_info['MAX_Access_num'] ?? ''}'),
+          _specRow(
+            'RSSI / RSRP',
+            '${_info['rssi'] ?? ''} / ${_info['lte_rsrp'] ?? ''} dBm',
+            valueColor: signalColor,
+          ),
+          Divider(color: c.borderSubtle, height: 18),
+          Row(
+            children: [
+              Text(
+                'Signal',
+                style: TextStyle(color: c.textMuted, fontSize: 11.5),
+              ),
+              const Spacer(),
+              SignalBars(level: bars, height: 14),
+              const SizedBox(width: 7),
+              Text(
+                quality,
+                style: TextStyle(
+                  color: signalColor,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ],
           ),
         ],
       ),
     );
 
     final trafficCard = GlassCard(
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          // Header: label + refreshed stamp wrap under, so the Reset
-          // button can never be pushed off the right edge. The label
-          // side opens the full-screen usage page (One UI idiom).
           Row(
             children: [
-              Expanded(
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: widget.onOpenUsage,
-                  child: Row(
-                    children: [
-                      const Expanded(child: SectionLabel('Traffic statistics')),
-                      if (widget.onOpenUsage != null)
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 10),
-                          child: Icon(
-                            Icons.chevron_right,
-                            size: 16,
-                            color: c.textMuted,
-                          ),
-                        ),
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: widget.onOpenUsage,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      'TRAFFIC',
+                      style: TextStyle(
+                        color: c.textMuted,
+                        fontSize: 10,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 1.4,
+                      ),
+                    ),
+                    if (widget.onOpenUsage != null) ...[
+                      const SizedBox(width: 2),
+                      Icon(
+                        Icons.chevron_right,
+                        size: 15,
+                        color: c.textMuted,
+                      ),
                     ],
-                  ),
+                  ],
                 ),
               ),
+              const Spacer(),
               TextButton(
                 style: TextButton.styleFrom(
                   padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -385,55 +355,97 @@ class _InfoTabState extends State<InfoTab> {
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 ),
                 onPressed: _busy ? null : _resetCounter,
-                child: const Text('Reset counter'),
+                child: const Text('Reset'),
               ),
             ],
           ),
           if (_updatedAt != null)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 4),
-              child: Text(
-                'refreshed ${ZteClient.timeAgo(_updatedAt!)}',
-                style: TextStyle(color: c.textMuted, fontSize: 11.5),
+            Text(
+              'updated ${ZteClient.timeAgo(_updatedAt!)}',
+              style: TextStyle(color: c.textMuted, fontSize: 10.5),
+            ),
+          const SizedBox(height: 8),
+          Text(
+            'THIS MONTH',
+            style: TextStyle(
+              color: c.textMuted,
+              fontSize: 10,
+              fontWeight: FontWeight.w800,
+              letterSpacing: 1.4,
+            ),
+          ),
+          const SizedBox(height: 3),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(
+              ZteClient.formatDataVolume(rxMb + txMb),
+              style: TextStyle(
+                color: c.textPrimary,
+                fontSize: 34,
+                height: 1.0,
+                fontWeight: FontWeight.w800,
+                letterSpacing: -0.5,
+                fontFeatures: const [FontFeature.tabularFigures()],
               ),
             ),
-          GridView.count(
-            crossAxisCount: 2,
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            crossAxisSpacing: 8,
-            mainAxisSpacing: 8,
-            // childAspectRatio derives the cell height from its width;
-            // tall enough that value + caption never paint an
-            // 11px bottom-overflow on big numbers.
-            childAspectRatio: 2.6,
+          ),
+          const SizedBox(height: 12),
+          Row(
             children: [
-              _miniStat(c, ZteClient.formatDataVolume(rxMb), 'month down'),
-              _miniStat(c, ZteClient.formatDataVolume(txMb), 'month up'),
-              _miniStat(
-                c,
-                ZteClient.formatDataVolume(rxMb + txMb),
-                'month total',
+              Expanded(
+                child: _stat(c, 'Down', ZteClient.formatDataVolume(rxMb)),
               ),
-              _miniStat(
-                c,
-                '${(mtime / 3600).toStringAsFixed(1)} h',
-                'month online',
+              _vline(c),
+              Expanded(
+                child: _stat(c, 'Up', ZteClient.formatDataVolume(txMb)),
+              ),
+              _vline(c),
+              Expanded(
+                child: _stat(
+                  c,
+                  'Online',
+                  '${(mtime / 3600).toStringAsFixed(1)} h',
+                ),
               ),
             ],
           ),
-          const SizedBox(height: 8),
-          _liveRow(c, 'Live down', ZteClient.formatRate(rrx)),
-          _liveRow(c, 'Live up', ZteClient.formatRate(rtx)),
-          const SizedBox(height: 8),
-          _liveRow(c, 'Live total', ZteClient.formatRate(rrx + rtx)),
-          _liveRow(c, 'Daily average', _dailyAverage()),
+          Divider(color: c.borderSubtle, height: 22),
+          Row(
+            children: [
+              Text(
+                'Live now',
+                style: TextStyle(color: c.textMuted, fontSize: 11.5),
+              ),
+              const Spacer(),
+              _livePill(c, Icons.south, ZteClient.formatRate(rrx)),
+              const SizedBox(width: 12),
+              _livePill(c, Icons.north, ZteClient.formatRate(rtx)),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Row(
+            children: [
+              Text(
+                'Daily average',
+                style: TextStyle(color: c.textMuted, fontSize: 10.5),
+              ),
+              const Spacer(),
+              Text(
+                _dailyAverage(),
+                style: TextStyle(
+                  color: c.textSecondary,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w700,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+            ],
+          ),
         ],
       ),
     );
 
-    // Two columns when the tab earns the width, stacked on narrow. The
-    // scroll view owns vertical sizing, so avoid intrinsic measurement here.
     return LayoutBuilder(
       builder: (_, cons) {
         if (cons.maxWidth <= 720) {
