@@ -20,20 +20,17 @@ without the browser.
   erase); the alert line doubles as the monitor's low-data notification
 - **SMS** — device/SIM inbox grouped by sender, search, unread filter,
   multi-select + bulk actions, swipe delete, send, center settings
-- **USSD** — glass dialer field, dialpad keypad (`0` long-press = `+`),
-  remembered codes, `*…#` normalization, interactive menu replies with
-  inline Send, multi-step shortcuts (`*312# → 3 → 1` in one confirmed tap),
-  bounded session history, and a raw-reply view for when the reply
-  sanitizer's guess looks wrong. PIN prompts are detected from the word
-  "PIN" itself, and saved PINs map to the USSD code they belong to: dial
-  that code, the PIN fills the reply field, you press send. The runner
-  refuses to type a scripted menu option into a PIN prompt
+- **USSD** — stock-phone display + borderless keypad (`0` long-press =
+  `+`), remembered codes, `*…#` normalization, live menus with tappable
+  options and inline Send, multi-step shortcuts (`*312# → 3 → 1` in one
+  confirmed tap), and a raw-reply view for when the reply formatter's
+  guess looks wrong. PIN prompts are detected from the word "PIN" itself,
+  and saved PINs map to the USSD code they belong to: dial that code, the
+  PIN fills the reply field, you press send. The runner refuses to type a
+  scripted menu option into a PIN prompt
 - **Info** — IMEI/IMSI/firmware/WAN, traffic stats + counter reset
 - **Data path** — router / DNS / HTTPS probes that separate "the MiFi is
   down" from "the MiFi is fine but the internet behind it is dead"
-- **Network Scout** — sample the radio from wherever the MiFi sits, mark
-  named spots, and get a ranked verdict with min/max/avg, a reason and a
-  confidence label
 - **Device** — connected clients with modem-saved names (rename from the
   app — the stock web UI sees the same aliases; EDIT_HOSTNAME), power
   management with immediate apply + verified read-backs, reboot/shutdown
@@ -57,7 +54,7 @@ without the browser.
 ```sh
 flutter pub get
 flutter run -d windows   # or -d linux
-flutter test             # 131 tests, must stay green
+flutter test             # 212 tests, must stay green
 ```
 
 ## Install (Linux)
@@ -65,12 +62,19 @@ flutter test             # 131 tests, must stay green
 ```sh
 tool/install_linux.sh              # release build + install + launchers
 tool/install_linux.sh --no-build   # reinstall current build (icons/launchers)
-tool/install_linux.sh --uninstall  # remove bundle, icons and launchers
+tool/install_linux.sh --uninstall  # remove app + PC usage collector
+tool/install_linux.sh --uninstall --purge  # also delete collected history
 ```
 
 Installs to `~/.local/share/mf935-companion/`, adds the app-grid entry
 and a Desktop launcher, and registers the icon at every size — the same
 steps, repeatable on any PC.
+
+Per-app PC usage sharing is a separate background service (`mf935-netmon`)
+installed with `tool/setup_pc_usage.sh`. The app uninstaller removes the
+service and its helper script. Add `--purge` to delete
+`/var/lib/mf935/pc_usage.json` too. `nethogs` is a system package and is
+left alone; remove it with `sudo apt remove nethogs` if nothing else uses it.
 
 Join the MF935 WiFi first; default gateway `192.168.0.1`, default password
 `admin`. One login session per device — close the stock web UI tab so it does
@@ -79,6 +83,18 @@ not steal the session.
 Android APKs are signed with the committed sideload keystore
 (`android/mf935-signing.keystore`, passwords in `android/gradle.properties`)
 so CI and local builds are always in-place upgrades.
+
+## Backing up usage history
+
+**Advanced → Backup & restore → Save backup to file** writes the JSON to
+the app's own external files directory (pullable with `adb pull`, no root).
+**Export** — or the backup icon on the Data usage page — copies the same
+plaintext JSON to the clipboard. It includes
+the usage ledger (`usage_history_v1`), a one-time immutable snapshot of
+the ledger taken on first launch (`usage_history_safety_v1`), the data
+plan, alert line, timeline and log. Paste it into a note
+or file to keep a copy off-device. Import never wipes keys the backup
+omits.
 
 ## How login works
 
@@ -94,12 +110,12 @@ lib/
   core/                 pure Dart: models, transport, decisions (no Flutter)
     zte_client.dart       modem wire protocol (goform GET/POST, cookies)
     zte_utils.dart        codecs, parsers, formatters, USSD reply sanitizer
+    ussd_reply.dart       USSD reply formatter + menu/option parser
     models.dart           LoginResult / UssdResult / SMS / balance shapes
     poller.dart           background poll loop + latched alerts
     session_recovery.dart reboot/session-loss policy for the watchdog
     log_store.dart        persisted, rotating activity log + typed events
     conn_timeline.dart    persisted connection timeline (state changes)
-    network_scout.dart    scout sampling, spot scoring, ranking, export
     signal_locator.dart   RSRP/RSRQ/SINR sampling + 3GPP band guidance
     reachability.dart     gateway/DNS/HTTPS probe + fault localisation
     speed_test.dart       M-Lab ndt7 runner; speed_history.dart stores runs
@@ -110,12 +126,11 @@ lib/
     theme.dart            dark/light tokens (ZteColors ThemeExtension)
   features/             Flutter widgets, one screen or card per file
     dashboard.dart         shell: session, polling, tabs, recovery watchdog
-    status_tab.dart        hero, data path, devices, speed test, scout
-    ussd_tab.dart          dialer, menus, history, shortcuts
+    status_tab.dart        hero, data path, devices, speed test
+    ussd_tab.dart          dialer, live menus, saved shortcuts
     usage_page.dart        usage page: cycle picker, cumulative chart,
                            down/up breakdown, archived months
     settings_tab.dart      collapsible sections + theme mode + accent picker
-    scout_card.dart        Network Scout session + ranked results
     internet_check_card.dart  data-path probe card
     timeline_card.dart     filterable connection timeline
 ```
